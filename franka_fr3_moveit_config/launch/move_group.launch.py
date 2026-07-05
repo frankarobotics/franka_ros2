@@ -25,7 +25,16 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
-SUPPORTED_ROBOT_TYPES = ['fr3', 'fr3v2']
+SUPPORTED_ROBOT_TYPES = ['fer', 'fp3', 'fr3', 'fr3v2', 'fr3v2_1']
+
+DB_PARAMETER_NAME = 'db'
+ROBOT_TYPE_PARAMETER_NAME = 'robot_type'
+ARM_PREFIX_PARAMETER_NAME = 'arm_prefix'
+ROBOT_IP_PARAMETER_NAME = 'robot_ip'
+LOAD_GRIPPER_PARAMETER_NAME = 'load_gripper'
+USE_FAKE_HARDWARE_PARAMETER_NAME = 'use_fake_hardware'
+FAKE_SENSOR_COMMANDS_PARAMETER_NAME = 'fake_sensor_commands'
+NAMESPACE_PARAMETER_NAME = 'namespace'
 
 
 def load_yaml(package_name, file_path, prefix=None, robot_type='fr3'):
@@ -46,22 +55,14 @@ def load_yaml(package_name, file_path, prefix=None, robot_type='fr3'):
 
 
 def generate_robot_nodes(context, *args, **kwargs):
-    robot_ip_parameter_name = 'robot_ip'
-    load_gripper_parameter_name = 'load_gripper'
-    use_fake_hardware_parameter_name = 'use_fake_hardware'
-    fake_sensor_commands_parameter_name = 'fake_sensor_commands'
-    namespace_parameter_name = 'namespace'
-    arm_prefix_parameter_name = 'arm_prefix'
-    robot_type_parameter_name = 'robot_type'
-
-    robot_ip = LaunchConfiguration(robot_ip_parameter_name)
-    load_gripper = LaunchConfiguration(load_gripper_parameter_name)
-    use_fake_hardware = LaunchConfiguration(use_fake_hardware_parameter_name)
+    robot_ip = LaunchConfiguration(ROBOT_IP_PARAMETER_NAME)
+    load_gripper = LaunchConfiguration(LOAD_GRIPPER_PARAMETER_NAME)
+    use_fake_hardware = LaunchConfiguration(USE_FAKE_HARDWARE_PARAMETER_NAME)
     fake_sensor_commands = LaunchConfiguration(
-        fake_sensor_commands_parameter_name)
-    namespace = LaunchConfiguration(namespace_parameter_name)
-    arm_prefix = LaunchConfiguration(arm_prefix_parameter_name)
-    robot_type = LaunchConfiguration(robot_type_parameter_name)
+        FAKE_SENSOR_COMMANDS_PARAMETER_NAME)
+    namespace = LaunchConfiguration(NAMESPACE_PARAMETER_NAME)
+    arm_prefix = LaunchConfiguration(ARM_PREFIX_PARAMETER_NAME)
+    robot_type = LaunchConfiguration(ROBOT_TYPE_PARAMETER_NAME)
 
     prefix_str = arm_prefix.perform(context)
     robot_type_str = robot_type.perform(context)
@@ -190,14 +191,54 @@ def generate_robot_nodes(context, *args, **kwargs):
 
 def generate_launch_description():
     db_arg = DeclareLaunchArgument(
-        'db', default_value='False', description='Database flag'
+        DB_PARAMETER_NAME, default_value='False', description='Database flag'
     )
     robot_type_arg = DeclareLaunchArgument(
-        'robot_type', default_value='fr3', description='ID of the type of arm used'
+        ROBOT_TYPE_PARAMETER_NAME,
+        default_value='fr3',
+        choices=SUPPORTED_ROBOT_TYPES,
+        description='ID of the type of arm used.',
+    )
+    arm_prefix_arg = DeclareLaunchArgument(
+        ARM_PREFIX_PARAMETER_NAME,
+        default_value='',
+        description='Prefix for the arm joint and link names.',
+    )
+    robot_ip_arg = DeclareLaunchArgument(
+        ROBOT_IP_PARAMETER_NAME,
+        description='Hostname or IP address of the robot.',
+    )
+    load_gripper_arg = DeclareLaunchArgument(
+        LOAD_GRIPPER_PARAMETER_NAME,
+        default_value='true',
+        description='Whether to load the gripper or not (true or false)',
+    )
+    use_fake_hardware_arg = DeclareLaunchArgument(
+        USE_FAKE_HARDWARE_PARAMETER_NAME,
+        default_value='false',
+        description='Use fake hardware',
+    )
+    fake_sensor_commands_arg = DeclareLaunchArgument(
+        FAKE_SENSOR_COMMANDS_PARAMETER_NAME,
+        default_value='false',
+        description=(
+            f"Fake sensor commands. Only valid when '{USE_FAKE_HARDWARE_PARAMETER_NAME}' is true"
+        ),
+    )
+    namespace_arg = DeclareLaunchArgument(
+        NAMESPACE_PARAMETER_NAME,
+        default_value='',
+        description='Namespace for the robot.',
     )
 
     return LaunchDescription([
         db_arg,
         robot_type_arg,
+        arm_prefix_arg,
+        robot_ip_arg,
+        load_gripper_arg,
+        use_fake_hardware_arg,
+        fake_sensor_commands_arg,
+        namespace_arg,
         OpaqueFunction(function=generate_robot_nodes)
     ])

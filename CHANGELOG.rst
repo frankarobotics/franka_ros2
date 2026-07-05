@@ -20,6 +20,7 @@ Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazz
   libfranka >= 0.22.
 * build: fix mobile_fr3_duo_trajectory_controller deps.
 * fix: ``gripper_example_controller`` stops submitting new goals and no longer throws ``std::future_error`` or blocks when deactivated.
+* fix: ``move_group.launch.py`` declares all its launch arguments, so it lists them in ``--show-args`` and runs standalone with only ``robot_ip``.
 
 v3.6.1 (2026-10-27)
 -------------------
