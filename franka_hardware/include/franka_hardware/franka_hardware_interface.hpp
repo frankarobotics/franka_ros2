@@ -14,10 +14,10 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <map>
 #include <memory>
-#include <set>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -26,6 +26,7 @@
 #include <realtime_tools/mutex.hpp>
 #include <realtime_tools/realtime_thread_safe_box.hpp>
 
+#include <hardware_interface/handle.hpp>
 #include <hardware_interface/hardware_info.hpp>
 #include <hardware_interface/system_interface.hpp>
 #include <hardware_interface/types/hardware_interface_return_values.hpp>
@@ -76,8 +77,9 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
   // URDF and already picked up by the default on_export_state_interfaces()/
   // on_export_command_interfaces(); only robot_state/robot_model/robot_time, cartesian_pose_state
   // and elbow_state aren't tied to a joint/gpio/sensor and need explicit declaration here.
-  std::vector<hardware_interface::InterfaceDescription> export_unlisted_state_interface_descriptions()
-      override;
+  std::vector<hardware_interface::InterfaceDescription>
+  export_unlisted_state_interface_descriptions() override;
+  CallbackReturn on_configure(const rclcpp_lifecycle::State& previous_state) override;
   CallbackReturn on_activate(const rclcpp_lifecycle::State& previous_state) override;
   CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous_state) override;
   CallbackReturn on_shutdown(const rclcpp_lifecycle::State& previous_state) override;
@@ -102,15 +104,51 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
     bool& claim_flag;
   };
 
+  static constexpr size_t kCartesianPoseSize = 16;
+  static constexpr size_t kForceTorqueSensorSize = 6;
+
   void initializePositionCommands(const franka::RobotState& robot_state);
   void updateStateInterfaces(const franka::RobotState& robot_state);
+  /**
+   * Keeps every exported command interface (or only those targeting `target_filter`) populated with
+   * a finite value matching the current command buffers (`hw_effort_commands_`,
+   * `hw_cartesian_pose_commands_`, ...), so an interface no controller has written yet never reads
+   * back `hardware_interface::Handle`'s NaN default.
+   *
+   * @param wait_until_set True to block until each handle lock is acquired, false to try-lock
+   * @param target_filter Optional command buffer to restrict seeding to; nullptr seeds all
+   * @return bool True if every selected command interface handle accepted its value
+   */
+  bool seedCommandInterfaces(bool wait_until_set,
+                             const std::vector<double>* target_filter = nullptr);
+  /**
+   * Parses joint state and command interfaces from `info_.joints` into `joint_state_pushes_`,
+   * `exported_command_interfaces_`, and `command_pulls_`.
+   *
+   * @return bool False if a joint count, interface name, or command interface index is invalid
+   */
+  bool parseJointInterfaces();
+  /**
+   * Parses GPIO command interfaces from `info_.gpios` into `exported_command_interfaces_` and
+   * `command_pulls_`.
+   *
+   * @return bool False if a GPIO declares an unsupported command interface or an out-of-bounds
+   *   index
+   */
+  bool parseGpioCommandInterfaces();
+  /**
+   * Parses force/torque sensor state interfaces from `info_.sensors` into
+   * `force_torque_sensor_states_`.
+   *
+   * @return bool False if a sensor declares more state interfaces than `kForceTorqueSensorSize`
+   */
+  bool parseSensorInterfaces();
+  /**
+   * Populates `unlisted_state_interfaces_` with the descriptions and target handle slots for
+   * `robot_state`, `robot_model`, `cartesian_pose_state`, `elbow_state`, and `robot_time`.
+   */
+  void buildUnlistedStateInterfaces();
   hardware_interface::return_type readHoldingControlMutex();
-  // Pushes the current value of every command buffer (hw_effort_commands_,
-  // hw_cartesian_pose_commands_, ...) into its exported command interface via set_command().
-  // Called after on_activate() and after every perform_command_mode_switch(), so an interface no
-  // controller has claimed yet still reads back a finite value on the next write() cycle instead
-  // of hardware_interface::Handle's own NaN default for an unset double.
-  void SeedCommandInterfaces();
 
   // Support Franka ros2 control interface version
   const int kSupportedControlInterfaceMajor = 1;
@@ -118,7 +156,6 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
   ControlInterface active_mode_{ControlInterface::None};
   bool needs_initial_command_{true};
   std::atomic<bool> control_fault_latched_{false};
-  double robot_time_state_{0.0};
 
   std::shared_ptr<Robot> robot_;
   std::shared_ptr<FrankaParamServiceServer> service_node_;
@@ -131,18 +168,6 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
   std::vector<double> hw_position_commands_{0, 0, 0, 0, 0, 0, 0};
   // Velocity joint commands for the position command interface
   std::vector<double> hw_velocity_commands_{0, 0, 0, 0, 0, 0, 0};
-
-  // Robot joint states
-  std::array<double, kNumberOfJoints> hw_positions_{0, 0, 0, 0, 0, 0, 0};
-  std::array<double, kNumberOfJoints> hw_velocities_{0, 0, 0, 0, 0, 0, 0};
-  std::array<double, kNumberOfJoints> hw_efforts_{0, 0, 0, 0, 0, 0, 0};
-
-  // Cartesian States
-  std::array<double, 16> cartesian_pose_state_{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-  std::array<double, 2> elbow_state_{0, 0};
-
-  // External wrench estimated in stiffness frame (K_F_ext_hat_K)
-  std::array<double, 6> force_torque_sensor_state_{0, 0, 0, 0, 0, 0};
 
   /**
    * Desired Cartesian velocity with respect to the o-frame
@@ -191,10 +216,7 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
   // Latest RobotState for controllers/broadcasters. set from read(); consumers
   // copy under the box mutex via try_get()/get() — safe for multiple readers.
   realtime_tools::RealtimeThreadSafeBox<franka::RobotState> robot_state_box_;
-  realtime_tools::RealtimeThreadSafeBox<franka::RobotState>* robot_state_box_ptr_ =
-      &robot_state_box_;
   Model* hw_franka_model_ptr_ = nullptr;
-  franka::Duration robot_time_;
 
   bool effort_interface_claimed_ = false;
   bool velocity_joint_interface_claimed_ = false;
@@ -221,32 +243,48 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
 
   std::unordered_set<std::string> exported_command_interfaces_;
 
-  // Interface names, built once in on_init() (matching kassow_kord_hardware_interface's
-  // convention) instead of concatenating "<prefix>/<interface>" fresh on every read()/write()
-  // cycle. set_state()/get_command() still do a name lookup per call - only the string-building
-  // is cached, not the resolved handle.
-  std::array<std::string, kNumberOfJoints> joint_position_state_names_;
-  std::array<std::string, kNumberOfJoints> joint_velocity_state_names_;
-  std::array<std::string, kNumberOfJoints> joint_effort_state_names_;
+  // Full interface names built in on_init() and resolved to shared-pointer handles in
+  // on_configure() so read()/write() use non-waiting handle overloads without per-cycle string
+  // lookup or blocking lock acquisition.
+  struct JointStatePush {
+    std::string name;
+    hardware_interface::StateInterface::SharedPtr handle;
+    const std::array<double, kNumberOfJoints> franka::RobotState::*source;
+    size_t index;
+  };
+  std::vector<JointStatePush> joint_state_pushes_;
 
-  // A command interface declared for a joint or gpio, together with the shared command vector
-  // slot (from command_interface_map_) its pulled value gets written into - replaces the raw
-  // pointer that used to alias that same slot directly.
+  // A command interface declared for a joint or gpio, together with its resolved handle and the
+  // shared command vector slot (from command_interface_map_) its pulled value gets written into.
   struct CommandPull {
     std::string name;
+    hardware_interface::CommandInterface::SharedPtr handle;
     std::vector<double>* target;
     size_t index;
+    double pulled_value{0.0};
   };
   std::vector<CommandPull> command_pulls_;
 
-  std::string robot_state_interface_full_name_;
-  std::string robot_model_interface_full_name_;
-  std::string robot_time_interface_full_name_;
-  std::array<std::string, 16> cartesian_pose_state_names_;
-  std::array<std::string, 2> elbow_state_full_names_;
-  // Force/torque sensor state names, paired with the index into force_torque_sensor_state_ they
-  // read from - built once in on_init() from info_.sensors, in the same order
-  // export_state_interfaces() used to emplace them in.
-  std::vector<std::pair<std::string, size_t>> force_torque_sensor_state_names_;
+  // Single source of truth for state interfaces not tied to a URDF joint/gpio/sensor: pairs each
+  // exported InterfaceDescription with the handle slot populated in on_configure().
+  struct UnlistedStateInterface {
+    hardware_interface::InterfaceDescription description;
+    hardware_interface::StateInterface::SharedPtr* handle_slot;
+  };
+  std::vector<UnlistedStateInterface> unlisted_state_interfaces_;
+
+  hardware_interface::StateInterface::SharedPtr robot_state_handle_;
+  hardware_interface::StateInterface::SharedPtr robot_model_handle_;
+  hardware_interface::StateInterface::SharedPtr robot_time_handle_;
+  std::array<hardware_interface::StateInterface::SharedPtr, kCartesianPoseSize>
+      cartesian_pose_state_handles_;
+  std::array<hardware_interface::StateInterface::SharedPtr, 2> elbow_state_handles_;
+
+  struct SensorStatePull {
+    std::string name;
+    hardware_interface::StateInterface::SharedPtr handle;
+    size_t index;
+  };
+  std::vector<SensorStatePull> force_torque_sensor_states_;
 };
 }  // namespace franka_hardware

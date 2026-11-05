@@ -1,6 +1,16 @@
 Changelog for package franka_ros2
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+UNRELEASED
+----------
+Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazzy
+
+* refactor: Migrate ``FrankaHardwareInterface`` off deprecated ``Handle`` export API. Joint state
+  interfaces are now exported from the URDF declarations rather than unconditionally: on real TMR
+  hardware, ``tmrv0_2_joint_{0,1,2,3}/effort`` are no longer exported, custom URDFs omitting a
+  joint state interface no longer export it, and declaring an unsupported joint state or command
+  interface fails ``on_init()`` (`PRCUN-7230 <https://franka.atlassian.net/browse/PRCUN-7230>`_).
+
 v3.6.1 (2026-10-27)
 -------------------
 Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazzy

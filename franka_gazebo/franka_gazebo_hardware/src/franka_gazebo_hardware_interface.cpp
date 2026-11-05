@@ -365,8 +365,9 @@ auto FrankaGazeboHardwareInterface::export_state_interfaces()
     return state_interfaces;
   }
 
-  // Mirror franka_hardware::FrankaHardwareInterface::export_state_interfaces(): the
-  // semantic component reads a pointer smuggled over a double* StateInterface.
+  // Mirror franka_hardware::FrankaHardwareInterface::export_unlisted_state_interface_descriptions()
+  // and updateStateInterfaces(): the semantic component reads a pointer smuggled over a double
+  // StateInterface.
   state_interfaces.emplace_back(hardware_interface::StateInterface(
       prefix_ + robot_type_, kRobotStateInterfaceName,
       reinterpret_cast<double*>(  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
