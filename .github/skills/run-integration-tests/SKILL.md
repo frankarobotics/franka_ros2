@@ -19,7 +19,7 @@ description: 'Run integration tests for franka_ros2 workspace. Use when: running
 | Unit tests | `franka_*` (excl. bringup, gripper) | No | No |
 | Gazebo integration | `gz_ros2_control_tests` | No | Yes |
 | Franka Gazebo integration | `franka_gazebo_bringup` | No | Yes |
-| Hardware tests | `franka_bringup`, `franka_gripper` | Yes | No |
+| Hardware tests | `franka_smoke_tests`, `franka_gripper` | Yes | No |
 
 ## Procedure
 
@@ -86,14 +86,14 @@ colcon test-result --verbose
 Hardware tests need the robot IP. They unlock joints, activate FCI, and run controllers on real hardware.
 
 ```bash
-src/franka_ros2/scripts/run_hardware_tests.sh <robot_ip>
+src/franka_smoke_tests/scripts/run_hardware_tests.sh <robot_ip>
 ```
 
 Or manually via colcon:
 
 ```bash
 colcon test --base-paths src \
-  --packages-select franka_bringup \
+  --packages-select franka_smoke_tests \
   --event-handlers console_direct+ \
   --ctest-args --tests-regex test_hardware
 colcon test-result --verbose

@@ -13,21 +13,15 @@ what hardware they require.
 | Launch file parsing | ❌ | pytest | Verify all launch files import and generate valid descriptions |
 | Teleop plumbing | ❌ | launch_testing | Verify Joy→cmd_vel pipeline works |
 | Controller ordering | ❌ | launch_testing | Verify startup ordering, no error states |
-| Hardware smoke tests | ✅ | launch_testing | Run controllers on real robot for fixed duration |
-| Gazebo integration | ❌* | launch_testing | Controller tests against Gazebo simulation |
-
-\* Requires Gazebo installed in the environment.
 
 ## File Layout
 
 ```
 test/
 ├── config/                              # YAML configs for test scenarios
-│   ├── test_use_fake_hardware.config.yaml   # FR3 single-arm (use_fake_hardware=false)
 │   ├── test_fake_hardware_fr3.config.yaml   # FR3 single-arm (fake hw)
 │   ├── test_fake_hardware_fr3_duo.config.yaml
 │   ├── test_fake_hardware_mobile_fr3_duo.config.yaml
-│   ├── test_0.config.yaml ... test_1.config.yaml  # Real-hardware configs
 │   └── ...
 ├── test_fake_hardware_controllers.py    # FR3 controller lifecycle (fake hw)
 ├── test_fake_hardware_fr3_duo.py        # FR3 Duo integration (fake hw)
@@ -38,8 +32,6 @@ test/
 ├── test_controller_activation_order.py  # Verifies startup ordering, no error states
 ├── test_teleop_plumbing.py              # Joy → cmd_vel pipeline validation
 ├── test_launch_file_parsing.py          # Launch file structural validation
-├── test_hardware_example_controllers.py # Real-hardware controller tests
-├── test_hardware_generic_controller.py  # Real-hardware generic test framework
 ├── test_gazebo_wrapper_expansion.py     # Gazebo URDF expansion test
 └── ros2_control_test_helpers.py         # Shared URDF parsing utilities
 ```
@@ -53,8 +45,6 @@ Located in `franka_bringup/franka_bringup/testing/`:
   fake-hardware tests.
 - **`controller_service_client.py`** — Service client wrapper for
   controller_manager operations (load, configure, switch, unload).
-- **`controller_test_utils.py`** — Higher-level utilities for hardware tests
-  (move_to_start workflow, smoke test runner).
 
 ## Fake-Hardware Test Design
 
@@ -86,8 +76,7 @@ All fake-hardware tests inherit from `FakeHardwareTestBase` and share:
 
 ```bash
 # All no-hardware tests (CI default)
-colcon test --packages-select franka_bringup \
-  --ctest-args --exclude-regex 'test_hardware|test_gazebo_launch|test_gazebo_contact'
+colcon test --packages-select franka_bringup
 
 # Only fake-hardware integration tests
 colcon test --packages-select franka_bringup \
@@ -96,10 +85,6 @@ colcon test --packages-select franka_bringup \
 # Only interface/structural tests
 colcon test --packages-select franka_bringup \
   --ctest-args --tests-regex 'test_franka_arm|test_fr3_duo|test_mobile_fr3_duo|test_launch'
-
-# Hardware tests (requires robot_ip, see scripts/run_hardware_tests.sh)
-colcon test --packages-select franka_bringup \
-  --ctest-args --tests-regex 'test_hardware' -- --robot_ip <ip>
 ```
 
 ## Adding New Tests

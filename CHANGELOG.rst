@@ -19,6 +19,7 @@ Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazz
 * build: incldue zenoh-c/zenoh-cpp 1.10.1 and FlatBuffers 24.3.25 into the Docker image for
   libfranka >= 0.22.
 * build: fix mobile_fr3_duo_trajectory_controller deps.
+* fix: ``gripper_example_controller`` stops submitting new goals and no longer throws ``std::future_error`` or blocks when deactivated.
 
 v3.6.1 (2026-10-27)
 -------------------
