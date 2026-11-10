@@ -1,4 +1,4 @@
-# Copyright 2026 Franka Robotics GmbH
+# Copyright (c) 2026 Franka Robotics GmbH
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -21,8 +21,10 @@ This module provides common functionality for testing ROS2 controllers:
 - Controller switching
 - Running move_to_start controller and switching to target controllers
 - Simple smoke tests that verify controllers run without errors
+- Checks that the controller under test actually became active and kept running
 """
 
+import os
 import time
 
 from franka_bringup.testing.controller_service_client import (
@@ -36,6 +38,18 @@ from rclpy.task import Future
 
 # Controller name for moving robot to start position
 MOVE_TO_START_CONTROLLER = 'move_to_start_example_controller'
+
+RUN_DURATION_ENV_VAR = 'FRANKA_HW_TEST_CONTROLLER_RUN_SEC'
+DEFAULT_RUN_DURATION_SEC = 5.0
+
+CONTROLLER_MANAGER_SERVICE_TIMEOUT_SEC = 30.0
+# The spawners are started with '--controller-manager-timeout 30' and need some
+# additional time to load and configure the controller.
+CONTROLLER_ACTIVATION_TIMEOUT_SEC = 45.0
+# A controller that stays 'inactive' this long after being configured failed to activate.
+CONTROLLER_INACTIVE_GRACE_SEC = 10.0
+PROCESS_FINISHED_TIMEOUT_SEC = 30.0
+CONTROLLER_STATE_POLL_INTERVAL_SEC = 0.5
 
 
 class AsyncParameterClient:
@@ -139,6 +153,157 @@ def check_process_finished_parameter(
         return (False, False)
 
 
+def get_controller_run_duration_sec() -> float:
+    """
+    Return how long the controller under test has to keep running in seconds.
+
+    Reads ``FRANKA_HW_TEST_CONTROLLER_RUN_SEC``; falls back to ``DEFAULT_RUN_DURATION_SEC``
+    if unset or empty.
+
+    Raises
+    ------
+    ValueError
+        If the configured value is not a non-negative number.
+
+    """
+    raw_value = os.environ.get(RUN_DURATION_ENV_VAR, '').strip()
+    if not raw_value:
+        return DEFAULT_RUN_DURATION_SEC
+    try:
+        duration_sec = float(raw_value)
+    except ValueError as error:
+        raise ValueError(
+            f'{RUN_DURATION_ENV_VAR} must be a number of seconds, got {raw_value!r}'
+        ) from error
+    if duration_sec < 0.0:
+        raise ValueError(f'{RUN_DURATION_ENV_VAR} must not be negative, got {duration_sec}')
+    return duration_sec
+
+
+def namespaced_name(name: str, namespace: str = '') -> str:
+    """Return the fully qualified name of a node in a robot namespace."""
+    namespace = namespace.strip('/')
+    return f'/{namespace}/{name}' if namespace else f'/{name}'
+
+
+def controller_manager_name(namespace: str = '') -> str:
+    """Return the fully qualified controller_manager name for a robot namespace."""
+    return namespaced_name('controller_manager', namespace)
+
+
+def get_controller_state(client: ControllerServiceClient, controller_name: str):
+    """Return the controller's lifecycle state, or None if it is not loaded."""
+    for controller in client.list_controllers():
+        if controller.name == controller_name:
+            return controller.state
+    return None
+
+
+def wait_for_controller_active(
+    client: ControllerServiceClient,
+    controller_name: str,
+    timeout_sec: float = CONTROLLER_ACTIVATION_TIMEOUT_SEC,
+    inactive_grace_sec: float = CONTROLLER_INACTIVE_GRACE_SEC,
+) -> tuple[bool, str]:
+    """
+    Wait until a controller is 'active'.
+
+    Gives up early if the controller stays 'inactive' for ``inactive_grace_sec``, which
+    means its activation was rejected, or it was deactivated again by a hardware error
+    faster than the state is polled.
+
+    Returns
+    -------
+    tuple[bool, str]
+        (active, reason) where reason describes why the controller did not become active.
+
+    """
+    deadline = time.monotonic() + timeout_sec
+    inactive_since = None
+    state = None
+    while True:
+        state = get_controller_state(client, controller_name)
+        now = time.monotonic()
+        if state == 'active':
+            return True, 'active'
+        if state == 'inactive':
+            inactive_since = inactive_since or now
+            if now - inactive_since >= inactive_grace_sec:
+                return False, (f'stayed inactive for {inactive_grace_sec:.0f}s (activation '
+                               f'rejected, or deactivated right away by a hardware error)')
+        else:
+            inactive_since = None
+        if now >= deadline:
+            last_state = state or 'not loaded'
+            return False, f'not active after {timeout_sec:.0f}s (last state: {last_state})'
+        time.sleep(CONTROLLER_STATE_POLL_INTERVAL_SEC)
+
+
+def monitor_controller_active(
+    client: ControllerServiceClient,
+    controller_name: str,
+    duration_sec: float,
+) -> tuple[bool, str]:
+    """
+    Check that a controller stays 'active' for ``duration_sec``.
+
+    The controller_manager deactivates controllers when their hardware reports an error,
+    so leaving the active state is how a failing controller shows up.
+
+    Returns
+    -------
+    tuple[bool, str]
+        (kept_running, reason) where reason describes when and how the controller stopped.
+
+    """
+    start = time.monotonic()
+    while True:
+        elapsed = time.monotonic() - start
+        state = get_controller_state(client, controller_name)
+        if state != 'active':
+            return False, (f'left the active state after {elapsed:.1f}s '
+                           f'(state: {state or "not loaded"})')
+        if elapsed >= duration_sec:
+            return True, f'active for {elapsed:.1f}s'
+        time.sleep(min(CONTROLLER_STATE_POLL_INTERVAL_SEC, duration_sec - elapsed))
+
+
+def wait_for_process_finished(
+    node: RclpyNode,
+    client: ControllerServiceClient,
+    controller_name: str,
+    controller_node_name: str = None,
+    timeout_sec: float = PROCESS_FINISHED_TIMEOUT_SEC,
+) -> tuple[bool, str]:
+    """
+    Wait until an active controller sets its ``process_finished`` parameter.
+
+    Stops waiting as soon as the controller leaves the active state.
+
+    Returns
+    -------
+    tuple[bool, str]
+        (finished, reason) where reason describes why the controller did not finish.
+
+    """
+    param_client = AsyncParameterClient(node, controller_node_name or controller_name)
+    start = time.monotonic()
+    while True:
+        elapsed = time.monotonic() - start
+        success, finished = check_process_finished_parameter(
+            param_client, node, controller_node_name or controller_name
+        )
+        if success and finished:
+            return True, f'finished after {elapsed:.1f}s'
+        state = get_controller_state(client, controller_name)
+        if state is not None and state != 'active':
+            return False, (f'left the active state after {elapsed:.1f}s before finishing '
+                           f'(state: {state})')
+        if elapsed >= timeout_sec:
+            return False, f'did not finish within {timeout_sec:.0f}s'
+        time.sleep(0.2)
+
+
 def run_move_to_start_and_switch_to_target_controller(
     node: RclpyNode,
     target_controller: str,
@@ -197,89 +362,19 @@ def run_move_to_start_and_switch_to_target_controller(
             client.unload_controller(MOVE_TO_START_CONTROLLER)
             return False
 
-        # Step 4: Wait for move_to_start to complete by checking process_finished parameter
+        # Step 4: Wait for move_to_start to complete by checking process_finished parameter.
+        # Without it the robot is not at the start pose, so the target controller must not run.
         logger.info(
             f'Waiting for {MOVE_TO_START_CONTROLLER} to complete '
             f'(checking process_finished parameter, max {wait_duration_sec}s)...'
         )
-
-        # Create parameter client for the controller node
-        controller_node_name = MOVE_TO_START_CONTROLLER
-        param_client = AsyncParameterClient(node, controller_node_name)
-
-        # Wait for parameter service to be available
-        logger.info(
-            f'Waiting for parameter service of {controller_node_name} to be available...'
+        finished, reason = wait_for_process_finished(
+            node, client, MOVE_TO_START_CONTROLLER, timeout_sec=wait_duration_sec
         )
-        param_service_available = False
-        service_wait_start = time.time()
-        service_wait_timeout = (
-            5.0  # Wait up to 5s for service to become available
-        )
-
-        while time.time() - service_wait_start < service_wait_timeout:
-            rclpy.spin_once(node, timeout_sec=0.1)
-            if param_client.services_are_ready():
-                param_service_available = True
-                logger.info(
-                    f'Parameter service for {controller_node_name} is available'
-                )
-                break
-            time.sleep(0.1)
-
-        if not param_service_available:
-            logger.warn(
-                f'Parameter service for {controller_node_name} not available after '
-                f'{service_wait_timeout}s. Will use timeout-based wait instead.'
-            )
-
-        # Poll for process_finished parameter
-        start_time = time.time()
-        process_finished = False
-        check_interval = 0.2  # Check every 200ms
-
-        while time.time() - start_time < wait_duration_sec:
-            rclpy.spin_once(node, timeout_sec=0.1)
-
-            # Try to get the process_finished parameter
-            if param_service_available:
-                success, value = check_process_finished_parameter(
-                    param_client, node, controller_node_name
-                )
-                if not success:
-                    # Service might have become unavailable
-                    if not param_client.services_are_ready():
-                        logger.debug(
-                            f'Parameter service for {controller_node_name} no longer available, '
-                            f'falling back to timeout-based wait'
-                        )
-                        param_service_available = False
-                    continue
-
-                process_finished = value
-                if process_finished:
-                    elapsed = time.time() - start_time
-                    logger.info(
-                        f'{MOVE_TO_START_CONTROLLER} completed (process_finished=true) '
-                        f'after {elapsed:.1f}s'
-                    )
-                    break
-
-            time.sleep(check_interval)
-
-        if not process_finished:
-            elapsed = time.time() - start_time
-            if param_service_available:
-                logger.warn(
-                    f'{MOVE_TO_START_CONTROLLER} did not complete within {wait_duration_sec}s '
-                    f'(waited {elapsed:.1f}s, process_finished never became true). '
-                    f'Proceeding anyway.'
-                )
-            else:
-                logger.info(
-                    f'{MOVE_TO_START_CONTROLLER} wait duration completed after {elapsed:.1f}s '
-                    f'(parameter service unavailable, used timeout)'
-                )
+        if not finished:
+            logger.error(f'{MOVE_TO_START_CONTROLLER} {reason}')
+            return False
+        logger.info(f'{MOVE_TO_START_CONTROLLER} {reason}')
 
         # Step 5: Wait for target controller to be ready (inactive state)
         # The launch file spawns it with --inactive, so it should be in 'inactive' state
@@ -325,7 +420,8 @@ def run_controller_smoke_test(
     """
     Run a simple smoke test for a controller.
 
-    The controller runs for a fixed duration to verify it operates without errors.
+    The controller has to become active and stay active for a fixed duration; the test
+    fails otherwise.
 
     Args:
     ----
@@ -338,20 +434,20 @@ def run_controller_smoke_test(
 
     """
     logger = test_case.link_node.get_logger()
-    logger.info(
-        f'Controller {controller_name} is running. Monitoring for {test_duration_sec}s...'
-    )
+    client = ControllerServiceClient(test_case.link_node)
+    try:
+        active, reason = wait_for_controller_active(client, controller_name)
+        if not active:
+            test_case.fail(f'{controller_name} did not become active: {reason}')
 
-    # Monitor the controller for the test duration
-    # Simply verify it runs without errors
-    start_time = time.time()
-
-    while time.time() - start_time < test_duration_sec:
-        # Process ROS callbacks
-        rclpy.spin_once(test_case.link_node, timeout_sec=0.1)
-        time.sleep(0.1)
-
-    elapsed = time.time() - start_time
-    logger.info(
-        f'Controller {controller_name} ran successfully for {elapsed:.1f}s'
-    )
+        logger.info(
+            f'Controller {controller_name} is running. Monitoring for {test_duration_sec}s...'
+        )
+        kept_running, reason = monitor_controller_active(
+            client, controller_name, test_duration_sec
+        )
+        if not kept_running:
+            test_case.fail(f'{controller_name} {reason}')
+        logger.info(f'Controller {controller_name} ran successfully: {reason}')
+    finally:
+        client.destroy()

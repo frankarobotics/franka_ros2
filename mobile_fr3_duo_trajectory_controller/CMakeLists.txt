@@ -24,6 +24,7 @@ find_package(rclcpp_action REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(realtime_tools REQUIRED)
 find_package(generate_parameter_library REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(franka_semantic_components REQUIRED)
 
@@ -62,6 +63,7 @@ ament_target_dependencies(
         controller_interface
         trajectory_msgs
         franka_semantic_components
+        lifecycle_msgs
 )
 
 pluginlib_export_plugin_description_file(controller_interface ${PROJECT_NAME}.xml)

@@ -93,7 +93,8 @@ class SpineApiClient(_FrankaRestClient):
         )
 
     def halt_motion(self) -> Tuple[bool, Any]:
-        """POST /spine/api/motion:quick-stop.
+        """
+        POST /spine/api/motion:quick-stop.
 
         The device has no ``motion:halt`` route. This is a DS402 quick-stop:
         the drive enters QuickStopActive and then SwitchedOff.

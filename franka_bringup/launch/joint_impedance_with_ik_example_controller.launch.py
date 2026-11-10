@@ -21,12 +21,14 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 load_yaml = launch_utils.load_yaml
+get_parameter_for_config = launch_utils.get_parameter_for_config
 
 
 def generate_robot_nodes(context):
     additional_nodes = []
     # Get the arguments from the launch configuration
     robot_config_file = LaunchConfiguration('robot_config_file').perform(context)
+    robot_ips = LaunchConfiguration('robot_ips').perform(context)
 
     # Include the existing example.launch.py file
     additional_nodes.append(
@@ -39,6 +41,7 @@ def generate_robot_nodes(context):
             launch_arguments={
                 'robot_config_file': robot_config_file,
                 'controller_names': 'joint_impedance_with_ik_example_controller',
+                'robot_ips': robot_ips,
             }.items(),
         )
     )
@@ -46,8 +49,14 @@ def generate_robot_nodes(context):
     # Load the robot configuration file
     configs = load_yaml(robot_config_file)
 
-    for _, config in configs.items():
-        robot_ip = config['robot_ip']
+    for index, (_, config) in enumerate(configs.items()):
+        if robot_ips:
+            robot_ip = get_parameter_for_config(
+                robot_ips, num_configs=len(configs), config_index=index
+            )
+        else:
+            robot_ip = config['robot_ip']
+        robot_type = config['robot_type']
         namespace = config['namespace']
         load_gripper = config['load_gripper']
         use_fake_hardware = config['use_fake_hardware']
@@ -93,6 +102,12 @@ def generate_launch_description():
                 FindPackageShare('franka_bringup'), 'config', 'franka.config.yaml'
             ]),
             description='Path to the robot configuration file to load',
+        ),
+        DeclareLaunchArgument(
+            'robot_ips',
+            default_value='',
+            description='Comma-separated list of IP adresses (optional).'
+            ' If provided, these will override the robot_ip values in the config file.',
         ),
         OpaqueFunction(function=generate_robot_nodes),
     ])

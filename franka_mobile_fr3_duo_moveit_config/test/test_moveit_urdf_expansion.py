@@ -113,7 +113,7 @@ def test_expansion_gz_effort_false():
 
 
 def test_expansion_gz_effort_true():
-    """Gazebo with effort: one gravity-comp block, gz system, effort interfaces."""
+    """Gazebo with effort: one FrankaGazeboHardwareInterface block, gz system, effort interfaces."""
     urdf = expand(CASES['gz_effort_true'])
     assert hardware_plugins(urdf) == [FRANKA_GRAVITY_COMP_PLUGIN]
     assert has_gz_system(urdf)

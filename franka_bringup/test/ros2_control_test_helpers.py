@@ -23,7 +23,7 @@ rather than raw XML structure.
 
 from dataclasses import dataclass, field
 from os import path
-import xml.etree.ElementTree as ET
+from xml.etree import ElementTree
 
 from ament_index_python.packages import get_package_share_directory
 
@@ -114,7 +114,7 @@ def parse_hardware_components(urdf_string: str) -> list[HardwareComponentInfo]:
     and their GPIOs (with command interfaces and index parameters) as the resource manager
     would register them.
     """
-    root = ET.fromstring(urdf_string)
+    root = ElementTree.fromstring(urdf_string)
     components = []
 
     for block in root.findall('.//ros2_control'):
@@ -124,7 +124,7 @@ def parse_hardware_components(urdf_string: str) -> list[HardwareComponentInfo]:
     return components
 
 
-def _parse_ros2_control_block(block: ET.Element) -> HardwareComponentInfo:
+def _parse_ros2_control_block(block: ElementTree.Element) -> HardwareComponentInfo:
     """Parse a single <ros2_control> element into a HardwareComponentInfo."""
     name = block.get('name', '')
 
@@ -170,7 +170,7 @@ def _parse_ros2_control_block(block: ET.Element) -> HardwareComponentInfo:
     )
 
 
-def _extract_gpio_index(gpio_el: ET.Element) -> int:
+def _extract_gpio_index(gpio_el: ElementTree.Element) -> int:
     """Extract the numeric index parameter from a GPIO element."""
     param = gpio_el.find("param[@name='index']")
     if param is None:

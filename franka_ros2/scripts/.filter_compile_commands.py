@@ -36,6 +36,17 @@ def filter_compile_commands(input_file, output_file, pattern='franka_'):
         if f'/src/{pattern}' in file_path or f'/{pattern}' in file_path:
             filtered.append(entry)
 
+    # Strip compiler-launcher prefixes injected by CMAKE_<LANG>_COMPILER_LAUNCHER
+    # (e.g. 'ccache'), so clang-tidy parses the compile commands correctly
+    # regardless of the build's cache configuration.
+    for entry in filtered:
+        command = entry.get('command')
+        if command and command.startswith('ccache '):
+            entry['command'] = command[len('ccache '):]
+        arguments = entry.get('arguments')
+        if arguments and arguments[0] == 'ccache':
+            entry['arguments'] = arguments[1:]
+
     # Backup original and replace with filtered version
     backup_file = input_file.replace('.json', '_original.json')
     if not os.path.exists(backup_file):

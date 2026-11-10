@@ -32,6 +32,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallb
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
+
 class SpineActionServer(Node):
     """ROS 2 node that wires services and actions to the SpineController."""
 
@@ -135,7 +136,8 @@ class SpineActionServer(Node):
         self.get_logger().info('Spine action server ready')
 
     def _publish_samples(self):
-        """Publish position and state at ``feedback_rate`` to any subscribers.
+        """
+        Publish position and state at ``feedback_rate`` to any subscribers.
 
         Nothing is read while nobody is listening, so an idle node leaves the
         device alone. Reads are shared with the services, so subscribing costs

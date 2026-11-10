@@ -54,16 +54,54 @@ void FrankaRobotStateBroadcaster::startPublishThread() {
   data_ready_.store(false, std::memory_order_relaxed);
   publish_thread_ = std::thread(&FrankaRobotStateBroadcaster::publishRunner, this);
 
+  // [Opt-in only] Without configured cores, keep the affinity behavior as in previous
+  // franka_ros2 versions (the publish thread inherits the activating thread's affinity).
+  if (!params_.publish_thread_cpu_affinity.empty()) {
+    // startPublishThread() is called from on_activate, which runs on the controller
+    // manager's real-time thread, so the new thread inherits that thread's CPU
+    // pinning (a single dedicated core). Pin it to the configured worker cores, or
+    // fall back to the process mask captured in on_configure, to keep publishing off
+    // the real-time core.
+    cpu_set_t affinity;
+    CPU_ZERO(&affinity);
+    for (const auto core : params_.publish_thread_cpu_affinity) {
+      if (core >= 0 && core < CPU_SETSIZE) {
+        CPU_SET(static_cast<int>(core), &affinity);
+      }
+    }
+    bool has_affinity = CPU_COUNT(&affinity) > 0;
+    if (!has_affinity) {
+      RCLCPP_WARN(get_node()->get_logger(),
+                  "publish_thread_cpu_affinity contains no usable core; falling back to the "
+                  "process affinity.");
+    }
+    if (!has_affinity && has_process_cpu_affinity_) {
+      affinity = process_cpu_affinity_;
+      has_affinity = true;
+    }
+    if (has_affinity) {
+      const int affinity_error =
+          pthread_setaffinity_np(publish_thread_.native_handle(), sizeof(affinity), &affinity);
+      if (affinity_error != 0) {
+        RCLCPP_WARN(get_node()->get_logger(),
+                    "Could not set the publish thread's CPU affinity: %s. It will compete for "
+                    "the real-time thread's core.",
+                    strerror(affinity_error));
+      }
+    }
+  }
+
   // Apply SCHED_FIFO so the publish thread is woken promptly after update()
   // signals data_ready_. Priority stays below the CM RT loop and NIC IRQs.
   sched_param sch{};
   sch.sched_priority = kPublishThreadPriority;
-  if (pthread_setschedparam(publish_thread_.native_handle(), SCHED_FIFO, &sch) != 0) {
+  const int sched_error = pthread_setschedparam(publish_thread_.native_handle(), SCHED_FIFO, &sch);
+  if (sched_error != 0) {
     RCLCPP_WARN(get_node()->get_logger(),
                 "Could not set SCHED_FIFO priority %d on publish thread: %s. "
                 "Publishing will run at normal priority — expect coalesced frames. "
                 "Grant CAP_SYS_NICE or run as root to enable RT scheduling.",
-                kPublishThreadPriority, strerror(errno));
+                kPublishThreadPriority, strerror(sched_error));
   } else {
     RCLCPP_INFO(get_node()->get_logger(), "Publish thread started with SCHED_FIFO priority %d.",
                 kPublishThreadPriority);
@@ -110,6 +148,19 @@ FrankaRobotStateBroadcaster::state_interface_configuration() const {
 controller_interface::CallbackReturn FrankaRobotStateBroadcaster::on_configure(
     const rclcpp_lifecycle::State& /*previous_state*/) {
   params_ = param_listener_->get_params();
+
+  // on_activate runs on the controller manager's real-time thread, so the publish
+  // thread started there would inherit that thread's CPU pinning. Capture the
+  // process's normal affinity here, on a non-real-time thread, to restore it then.
+  has_process_cpu_affinity_ =
+      sched_getaffinity(0, sizeof(process_cpu_affinity_), &process_cpu_affinity_) == 0;
+  if (!has_process_cpu_affinity_) {
+    RCLCPP_WARN(get_node()->get_logger(),
+                "Could not read the CPU affinity: %s. The publish thread will inherit the "
+                "affinity of the thread activating this controller.",
+                strerror(errno));
+  }
+
   auto this_node = get_node();
   auto robot_description = get_robot_description();
   if (robot_description.empty()) {

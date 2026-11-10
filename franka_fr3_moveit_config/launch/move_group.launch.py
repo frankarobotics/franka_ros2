@@ -25,6 +25,8 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 import yaml
 
+SUPPORTED_ROBOT_TYPES = ['fr3', 'fr3v2']
+
 
 def load_yaml(package_name, file_path, prefix=None, robot_type='fr3'):
     package_path = get_package_share_directory(package_name)

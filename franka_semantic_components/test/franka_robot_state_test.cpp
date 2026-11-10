@@ -19,8 +19,28 @@
 #include <string>
 #include <vector>
 
-#include <research_interface/robot/error.h>
-#include <research_interface/robot/rbk_types.h>
+#include <franka/errors.h>
+
+#include <stdexcept>
+
+namespace {
+
+// Resolves the index of a named franka::Errors flag in the array accepted by the
+// franka::Errors(std::array<bool, 41>) constructor, using only the public API: probe each
+// index with a single bit set and read the flag back through its named member.
+template <typename Flag>
+size_t errorIndex(Flag flag) {
+  for (size_t i = 0; i < 41; ++i) {
+    std::array<bool, 41> flags{};
+    flags[i] = true;
+    if (flag(franka::Errors(flags))) {
+      return i;
+    }
+  }
+  throw std::logic_error("unknown franka::Errors flag");
+}
+
+}  // namespace
 
 void FrankaRobotStateTest::TearDown() {
   franka_state.reset(nullptr);
@@ -128,17 +148,18 @@ TEST_F(FrankaRobotStateTest, the_cached_box_keeps_serving_fresh_state) {
 TEST_F(FrankaRobotStateTest,
        givenReflexRobotStateWithErrors_whenMessageReturned_thenReflexModeAndErrorsArePublished) {
   auto current_error_flags =
-      std::array<bool, sizeof(research_interface::robot::RobotState::errors)>{};
-  current_error_flags[static_cast<size_t>(research_interface::robot::Error::kJointReflex)] = true;
-  current_error_flags[static_cast<size_t>(
-      research_interface::robot::Error::kForceControlSafetyViolation)] = true;
+      std::array<bool, 41>{};  // matches the franka::Errors constructor signature
+  current_error_flags[errorIndex([](const franka::Errors& e) { return e.joint_reflex; })] = true;
+  current_error_flags[errorIndex([](const franka::Errors& e) {
+    return e.force_control_safety_violation;
+  })] = true;
 
-  auto last_motion_error_flags =
-      std::array<bool, sizeof(research_interface::robot::RobotState::errors)>{};
-  last_motion_error_flags[static_cast<size_t>(research_interface::robot::Error::kCartesianReflex)] =
+  auto last_motion_error_flags = std::array<bool, 41>{};
+  last_motion_error_flags[errorIndex([](const franka::Errors& e) { return e.cartesian_reflex; })] =
       true;
-  last_motion_error_flags[static_cast<size_t>(
-      research_interface::robot::Error::kControllerTorqueDiscontinuity)] = true;
+  last_motion_error_flags[errorIndex([](const franka::Errors& e) {
+    return e.controller_torque_discontinuity;
+  })] = true;
 
   robot_state.robot_mode = franka::RobotMode::kReflex;
   robot_state.current_errors = franka::Errors(current_error_flags);
@@ -193,8 +214,9 @@ TEST_F(FrankaRobotStateTest,
        givenAccelerometerRobotState_whenMessageReturned_thenOrderedValuesFramesAndStamps) {
   constexpr size_t kSensorCount = 6;
   constexpr size_t kAxisCount = 3;
-  std::array<std::array<float, kAxisCount>, kSensorCount> top_readings;
-  std::array<std::array<float, kAxisCount>, kSensorCount> bottom_readings;
+  // libfranka 0.20.5 uses float; later versions use double. Match RobotState.
+  decltype(robot_state.accelerometer_top) top_readings{};
+  decltype(robot_state.accelerometer_bottom) bottom_readings{};
   for (size_t sensor = 0; sensor < kSensorCount; ++sensor) {
     for (size_t axis = 0; axis < kAxisCount; ++axis) {
       // Exact binary fractions keep the values distinct per sensor and axis while

@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <sched.h>
+
 #include <atomic>
 #include <condition_variable>
 #include <memory>
@@ -112,6 +114,13 @@ class FrankaRobotStateBroadcaster : public controller_interface::ControllerInter
   std::mutex publish_mutex_;
   std::condition_variable publish_cv_;
   std::atomic<bool> data_ready_{false};
+
+  // CPU affinity of a regular (non-real-time) process thread, captured in
+  // on_configure. on_activate runs on the controller manager's real-time thread, so
+  // a thread started there inherits that thread's CPU pinning (e.g. one dedicated
+  // core); the publish thread restores this mask instead.
+  cpu_set_t process_cpu_affinity_{};
+  bool has_process_cpu_affinity_{false};
 
   // Convenience topics publish every N-th fresh sample on the publish thread.
   int convenience_publish_skip_{1};
