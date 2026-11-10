@@ -1,0 +1,18 @@
+# CI-only overlay for franka_bringup/config/controllers.yaml, appended to the
+# ros2_control_node parameter files by franka.launch.py when
+# FRANKA_CI_AGENT_CORE_LAYOUT is set (franka_ros2/scripts/run_hardware_tests.sh
+# exports it after establishing the real-time core layout documented there).
+# Later parameter files override earlier ones per key, so only the real-time
+# core pinning appears here. Unset: no pinning anywhere (previous behavior).
+# Lives outside franka_bringup/config to keep the customer-facing files clean.
+
+/**:
+  controller_manager:
+    ros__parameters:
+      # Fails soft (a warning) where the core does not exist.
+      cpu_affinity: [1]
+
+/**:
+  franka_robot_state_broadcaster:
+    ros__parameters:
+      publish_thread_cpu_affinity: [2, 3]

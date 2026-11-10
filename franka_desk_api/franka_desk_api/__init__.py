@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Internal package — not part of the public franka_ros2 API.
+"""
+Internal package — not part of the public franka_ros2 API.
 
 Downstream packages (``franka_mobile``, ``franka_spine_server``) may import
 private modules such as ``franka_desk_api._rest_client``. External users must

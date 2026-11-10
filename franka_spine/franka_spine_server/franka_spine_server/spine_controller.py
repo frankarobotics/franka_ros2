@@ -42,7 +42,7 @@ def _motion_payload_label(data: Any) -> str:
 
 
 def _start_finished_at_target(start_result: list) -> bool:
-    """True if start_motion returned HTTP OK with body Finished."""
+    """Return True if start_motion returned HTTP OK with body Finished."""
     if not start_result:
         return False
     success, data = start_result[0]
@@ -69,7 +69,7 @@ def _not_ready_to_move(state: str = '') -> str:
 
 
 def _is_failed_dependency(data: Any) -> bool:
-    """True if the device rejected the call with HTTP 424."""
+    """Return True if the device rejected the call with HTTP 424."""
     text = str(data)
     return '424' in text or 'Failed Dependency' in text
 
@@ -84,7 +84,8 @@ class _Sample:
 
 
 class _CoalescingReader:
-    """Serialize, coalesce and rate-limit reads of a single REST endpoint.
+    """
+    Serialize, coalesce and rate-limit reads of a single REST endpoint.
 
     Polling the spine concurrently is what wedges the device. Every in-flight
     request holds its own connection, so once the upstream answers slower than
@@ -316,7 +317,8 @@ class SpineController:
         return CommandResult(success=True, state=state, message='Switch off successful')
 
     def halt(self) -> CommandResult:
-        """Halt any ongoing motion and restore SwitchedOn (Halt.srv contract).
+        """
+        Halt any ongoing motion and restore SwitchedOn (Halt.srv contract).
 
         The device only exposes DS402 quick-stop, which lands in SwitchedOff.
         After the drive leaves QuickStopActive, this re-arms with switch-on.
@@ -363,6 +365,7 @@ class SpineController:
     ) -> MotionResult:
         """
         Execute an absolute move and block until completion.
+
         Spine is expected to be in the ``SwitchedOn`` state before starting the motion.
 
         :param position: Target position in metres.
@@ -485,7 +488,8 @@ class SpineController:
         return self.switch_on()
 
     def _wait_for_state(self, expected: str) -> Tuple[bool, str]:
-        """Poll get_state until ``expected`` or timeout.
+        """
+        Poll get_state until ``expected`` or timeout.
 
         Returns (reached, last_state).
         """

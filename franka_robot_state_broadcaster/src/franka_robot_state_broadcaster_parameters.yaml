@@ -15,3 +15,8 @@ franka_robot_state_broadcaster:
       gt_eq<>: [1],
     }
   }
+  publish_thread_cpu_affinity: {
+    type: int_array,
+    default_value: [],
+    description: "CPU cores the publish thread pins itself to, e.g. [2, 3, 4]. The thread is started from the controller manager's real-time thread and would otherwise inherit that thread's CPU pinning. Empty (default): no explicit CPU pinning — the thread inherits the CPU affinity of the activating thread (previous behavior).",
+  }

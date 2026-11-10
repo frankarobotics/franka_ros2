@@ -269,9 +269,12 @@ CallbackReturn FrankaHardwareInterface::on_shutdown(
     const rclcpp_lifecycle::State& /*previous_state*/) {
   // The controller_manager's pal_statistics publisher threads outlive the ROS context on SIGINT,
   // causing "context cannot be slept with because it's invalid!" errors. This callback runs
-  // inside the pre-shutdown sequence (context still valid), so destroying the registries here
-  // cleanly joins those threads before the context is invalidated.
-  CLEAR_ALL_ROS2_CONTROL_INTROSPECTION_REGISTRIES();
+  // inside the pre-shutdown sequence (context still valid), so the publisher threads are joined
+  // here. The registries themselves must stay alive: the controller_manager's update thread keeps
+  // publishing into them until the context is invalidated, and pal_statistics' registry map is
+  // not thread-safe, so deleting them here crashes ros2_control_node.
+  STOP_PUBLISHER_THREAD(hardware_interface::DEFAULT_REGISTRY_KEY);
+  STOP_PUBLISHER_THREAD(hardware_interface::CM_STATISTICS_KEY);
   return CallbackReturn::SUCCESS;
 }
 

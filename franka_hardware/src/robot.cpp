@@ -15,9 +15,12 @@
 #include <cassert>
 #include <mutex>
 
+#include <pthread.h>
+#include <sched.h>
+
 #include <franka/control_tools.h>
 #include <franka/rate_limiting.h>
-#include <research_interface/robot/rbk_types.h>
+#include <research_interface/robot/service_types.h>
 #include <rclcpp/logging.hpp>
 
 #include "franka_hardware/robot.hpp"
@@ -29,10 +32,40 @@ constexpr unsigned int kMaxNumberOfCartesianVelocities = 6;
 constexpr unsigned int kMaxNumberOfElbowCommands = 2;
 constexpr unsigned int kMaxNumberOfCartesianPoseCommands = 16;
 
+namespace {
+
+// franka::Robot's constructor raises the constructing thread to the highest SCHED_FIFO
+// priority, because libfranka assumes that the same thread later runs the control loop.
+// Here the control loop runs on the controller manager's realtime thread instead. On Linux
+// a newly spawned thread inherits the scheduling policy and priority of the spawning thread,
+// so without restoring, everything this thread creates afterwards (e.g. the franka executor
+// spin thread) would run above the control loop's priority and could preempt it.
+class ThreadSchedulingGuard {
+ public:
+  ThreadSchedulingGuard() : valid_(pthread_getschedparam(pthread_self(), &policy_, &param_) == 0) {}
+  ~ThreadSchedulingGuard() {
+    if (valid_) {
+      pthread_setschedparam(pthread_self(), policy_, &param_);
+    }
+  }
+  ThreadSchedulingGuard(const ThreadSchedulingGuard&) = delete;
+  ThreadSchedulingGuard& operator=(const ThreadSchedulingGuard&) = delete;
+
+ private:
+  int policy_ = 0;
+  sched_param param_{};
+  bool valid_ = false;
+};
+
+}  // namespace
+
 Robot::Robot(std::unique_ptr<franka::Robot> robot, std::unique_ptr<Model> model)
     : robot_(std::move(robot)), franka_hardware_model_(std::move(model)) {}
 
 Robot::Robot(const std::string& robot_ip, const rclcpp::Logger& logger) {
+  // Restores this thread's original scheduling policy and priority on scope exit, undoing
+  // the SCHED_FIFO raise in franka::Robot's constructor (see ThreadSchedulingGuard).
+  ThreadSchedulingGuard thread_scheduling_guard;
   franka::RealtimeConfig rt_config = franka::RealtimeConfig::kEnforce;
   if (!franka::hasRealtimeKernel()) {
     rt_config = franka::RealtimeConfig::kIgnore;

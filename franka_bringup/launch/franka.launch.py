@@ -71,6 +71,8 @@
 ############################################################################
 
 
+import os
+
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -118,6 +120,22 @@ def generate_robot_nodes(context):
 
     controllers_yaml = LaunchConfiguration('controllers_yaml').perform(context)
 
+    # CI-only real-time overlay (controllers.ci.yaml, shipped in the
+    # franka_ros2 metapackage to keep franka_bringup/config clean), appended
+    # when FRANKA_CI_AGENT_CORE_LAYOUT is set (run_hardware_tests.sh exports
+    # it after establishing the core layout); later parameter files override
+    # earlier ones per key.
+    # Unset: the node runs unpinned, as in previous franka_ros2 versions.
+    rt_overlay = (
+        [
+            PathJoinSubstitution(
+                [FindPackageShare('franka_ros2'), '.ci', 'controllers.ci.yaml']
+            )
+        ]
+        if os.environ.get('FRANKA_CI_AGENT_CORE_LAYOUT')
+        else []
+    )
+
     joint_state_publisher_sources = [
         'franka/joint_states',
         'franka_gripper/joint_states',
@@ -138,6 +156,7 @@ def generate_robot_nodes(context):
             namespace=namespace,
             parameters=[
                 controllers_yaml,
+                *rt_overlay,
                 {'robot_type': robot_type},
                 {'load_gripper': load_gripper},
                 {'arm_prefix': arm_prefix},

@@ -1,4 +1,4 @@
-# Copyright 2026 Franka Robotics GmbH
+# Copyright (c) 2026 Franka Robotics GmbH
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -19,6 +19,11 @@ from franka_bringup.testing.controller_test_utils import (
     run_controller_smoke_test,
     run_move_to_start_and_switch_to_target_controller,
 )
+from franka_bringup.testing.hardware_test_cases import (
+    filter_test_parameters,
+    generic_case_id,
+    GENERIC_PARAMETERS,
+)
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -37,23 +42,9 @@ import launch_testing
 import launch_testing.actions
 import rclpy
 
-test_parameters = [
-    {
-        'name': 'joint_position_example_controller',
-        'description': 'Joint position control test',
-        'needs_move_to_start': True,
-    },
-    {
-        'name': 'cartesian_velocity_example_controller',
-        'description': 'Cartesian velocity control test',
-        'needs_move_to_start': True,
-    },
-    {
-        'name': 'cartesian_orientation_example_controller',
-        'description': 'Cartesian orientation control test',
-        'needs_move_to_start': True,
-    },
-]
+# The case definitions live in franka_bringup.testing.hardware_test_cases, which also
+# serves the per-case ctest test registration in CMakeLists.txt.
+test_parameters = filter_test_parameters(GENERIC_PARAMETERS, generic_case_id)
 
 
 @launch_testing.parametrize('test_parameter', test_parameters)
@@ -152,13 +143,12 @@ class TestGenericController(unittest.TestCase):
         """
         Test that the controller runs successfully.
 
-        The controller runs for a fixed duration (10 seconds). If it runs
-        without errors and joint states are being published, the test passes.
-        The controller is then stopped externally.
+        The controller has to become active and stay active for a fixed duration
+        (10 seconds); the controller_manager deactivates it if the hardware reports
+        an error. The controller is then stopped externally.
 
-        If NEEDS_MOVE_TO_START environment variable is set to 'true', the
-        move_to_start_example_controller will be run first to ensure the robot
-        starts from a known position.
+        If needs_move_to_start is set, move_to_start_example_controller runs first and
+        has to report process_finished, so the robot starts from a known position.
         """
         # Run move_to_start first if needed (and we're not already testing move_to_start)
         if needs_move_to_start and controller_name != MOVE_TO_START_CONTROLLER:

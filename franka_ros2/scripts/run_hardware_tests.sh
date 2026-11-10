@@ -1,15 +1,98 @@
 #!/bin/bash
 
+# Fail pipelines if any element fails, so a curl/parse failure inside a
+# pipeline is not masked by the exit status of the last command.
+set -o pipefail
+
 # Configuration
 if [ $# -eq 0 ]; then
-    echo "Usage: $0 <robot_ip>"
+    echo "Usage: $0 <robot_ip> [credentials] [ctest tests-regex]"
     exit 1
 fi
 
 ROBOT_IP=$1
 BASE_URL="https://$ROBOT_IP"
-CREDENTIALS="franka:franka123"
+CREDENTIALS="${2:-${FRANKA_USER:+$FRANKA_USER:$FRANKA_PASSWORD}}"
+if [ -z "$CREDENTIALS" ]; then
+    echo "ERROR: Desk credentials missing (pass 'user:password' or set FRANKA_USER/FRANKA_PASSWORD)." >&2
+    exit 1
+fi
+# Optional ctest --tests-regex selecting the hardware test cases to run; the
+# default runs the complete hardware suite. The pipeline runs the example and
+# generic suites as separate invocations (with a robot reboot in between).
+TEST_REGEX="${3:-test_hardware}"
 TOKEN=""
+
+# ---------------------------------------------------------------------------
+# Real-time core layout (see franka_ros2/.ci/controllers.ci.yaml),
+# derived before touching the robot, so a misconfigured agent fails fast:
+#   core 0     NIC IRQs (pinned on the host), outside the container cpuset
+#   core 1     controller_manager real-time thread (opt-in overlay)
+#   cores 2-3  other real-time threads (broadcaster publish thread, same)
+#   cores 4+   all non-real-time threads (and the host's default IRQ affinity)
+# Every process in the test tree inherits the non-real-time cores from the
+# taskset wrapper below; the real-time threads pin themselves to their own
+# zones, which a thread may do for any core of the container cpuset,
+# independent of the inherited mask.
+# FRANKA_HW_TEST_ZONES_REQUIRED=0 degrades the failure to a warning (e.g. for
+# agents too small for the layout).
+# ---------------------------------------------------------------------------
+if ! ZONES=$(python3 - <<'EOF'
+import os
+import sys
+
+CM_CORE = 1
+RT_WORKER_CORES = (2, 3)
+
+affinity = set(os.sched_getaffinity(0))
+required = {CM_CORE, *RT_WORKER_CORES}
+non_rt_cores = sorted(affinity - required - {0})
+if not required <= affinity or not non_rt_cores:
+    print(f'required cores {sorted(required)} or a non-real-time core outside '
+          f'core 0 missing; container cpuset is {sorted(affinity)}',
+          file=sys.stderr)
+    sys.exit(1)
+
+
+def compact(cores):
+    ranges = []
+    for core in cores:
+        if ranges and core == ranges[-1][1] + 1:
+            ranges[-1][1] = core
+        else:
+            ranges.append([core, core])
+    return ','.join(str(lo) if lo == hi else f'{lo}-{hi}' for lo, hi in ranges)
+
+
+print(CM_CORE, compact(RT_WORKER_CORES), compact(non_rt_cores))
+EOF
+); then
+    if [ "${FRANKA_HW_TEST_ZONES_REQUIRED:-1}" != "0" ]; then
+        echo "ERROR: Cannot establish the real-time core layout on this agent." \
+             "Refusing to run the hardware tests without isolation" \
+             "(FRANKA_HW_TEST_ZONES_REQUIRED=0 overrides)." >&2
+        exit 1
+    fi
+    echo "      -> WARNING: no real-time core layout, running without isolation."
+fi
+TASKSET=()
+if [ -n "$ZONES" ]; then
+    read -r CM_CORE RT_WORKER_CORES NONRT_CORES <<< "$ZONES"
+    echo "Real-time zones: CM core $CM_CORE, RT worker cores $RT_WORKER_CORES;" \
+         "test tree confined to cores: $NONRT_CORES"
+    TASKSET=(taskset -c "$NONRT_CORES")
+    # Opt the launched nodes into the layout (controllers.ci.yaml overlay).
+    export FRANKA_CI_AGENT_CORE_LAYOUT=1
+fi
+
+# Retries of a failed test case, passed to ctest as --repeat until-pass:N+1
+# (see the colcon call below).
+RETRY_COUNT="${FRANKA_HW_TEST_RETRY_COUNT:-2}"
+if ! [[ "$RETRY_COUNT" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: FRANKA_HW_TEST_RETRY_COUNT must be a non-negative integer," \
+         "got '$RETRY_COUNT'." >&2
+    exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Helper Function
@@ -24,22 +107,85 @@ call_api() {
         extra_headers+=(-H "X-Control-Token: $TOKEN")
     fi
 
-    # Perform the request
-    curl -s -k -X 'POST' \
+    # Perform the request; append HTTP status code on a separate line.
+    # `--max-time` is set to avoid hanging API calls (using a generous timeout,
+    # since unlocking joints takes a few seconds).
+    local raw
+    raw=$(curl -s -k --max-time 60 -w "\n%{http_code}" -X 'POST' \
         "$BASE_URL$endpoint" \
         -u "$CREDENTIALS" \
         -H 'accept: application/json;charset=utf-8' \
         -H 'Content-Type: application/json;charset=utf-8' \
         "${extra_headers[@]}" \
-        -d "$payload"
+        -d "$payload")
+
+    local http_status
+    http_status=$(echo "$raw" | tail -1)
+    local body
+    body=$(echo "$raw" | head -n -1)
+
+    if [[ "$http_status" =~ ^2 ]]; then
+        echo "      [HTTP $http_status OK] $endpoint" >&2
+        echo "$body"
+    else
+        echo "      [HTTP $http_status ERROR] $endpoint" >&2
+        echo "$body" >&2
+        return 1
+    fi
 }
+
+# Teardown: deactivate FCI, lock the joints and release the control token.
+# Registered as an EXIT trap below, so it runs on every exit from here on —
+# normal completion, early exits (e.g. a failed setup step after the token was
+# acquired) and aborts — not only on the happy path. Best-effort: a failing
+# call warns but must not fail the trap or mask the script's exit code.
+# Guarded by the token: before it is acquired there is nothing to clean up,
+# and after a successful release a re-entry is a no-op.
+#
+# Note: Two properties matter on the abort path (Jenkins "Abort" / timeout):
+#   The pipeline stops the docker container roughly a second after interrupting
+#   the test step, so the teardown races that stop. Therefore it must be fast (no
+#   sleeps between the calls) and must not be interruptible itself — a second
+#   SIGTERM (e.g. from the container stop) would otherwise abort the teardown
+#   mid-flight, because bash runs pending signal traps between its commands.
+#   What we cannot survive is the final SIGKILL; hence it might happen, that not
+#   all three calls are executed in this case. For this some extra (forced) cleanup
+#   is considered in the pipeline `post` section.
+teardown() {
+    # Once cleaning up, ignore further interrupts (see above).
+    trap '' INT TERM
+
+    if [ -z "$TOKEN" ]; then
+        return
+    fi
+
+    echo "[4/6] Deactivating FCI..."
+    call_api "/api/fci:deactivate" '' || echo "      -> WARNING: Failed to deactivate FCI."
+
+    echo "[5/6] Locking Joints..."
+    call_api "/api/arm/joints:lock" '' || echo "      -> WARNING: Failed to lock joints."
+
+    echo "[6/6] Releasing Control Token..."
+    call_api "/api/system/control-token:release" '' || echo "      -> WARNING: Failed to release control token."
+    TOKEN=""
+}
+
+# SIGINT/SIGTERM (Ctrl-C, Jenkins abort/timeout) are converted to plain exits
+# with the conventional 128+signal codes, because bash skips the EXIT trap when
+# it dies from an untrapped fatal signal.
+trap teardown EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---------------------------------------------------------------------------
 # Main Execution Steps
 # ---------------------------------------------------------------------------
 
 echo "[1/6] Requesting Control Token..."
-RESPONSE=$(call_api "/api/system/control-token:take" '{ "owner": "franka" }')
+if ! RESPONSE=$(call_api "/api/system/control-token:take" '{ "owner": "franka" }'); then
+    echo "Error: Failed to acquire control token (non-2xx response)."
+    exit 1
+fi
 
 # Extract token
 TOKEN=$(echo "$RESPONSE" | python3 -c "import sys, json; print(json.load(sys.stdin)['token'])")
@@ -48,74 +194,57 @@ if [ -z "$TOKEN" ]; then
     echo "Error: Failed to acquire token. Response: $RESPONSE"
     exit 1
 fi
-echo "      -> Token acquired: $TOKEN"
+echo "      -> Token acquired."
 
 echo "[2/6] Unlocking Joints..."
-call_api "/api/arm/joints:unlock" '' 
+if ! call_api "/api/arm/joints:unlock" ''; then
+    echo "Error: Failed to unlock joints."
+    exit 1
+fi
 echo "      -> Joints unlocked."
 
 echo "[3/6] Activating FCI..."
-call_api "/api/fci:activate" ''
+if ! call_api "/api/fci:activate" ''; then
+    echo "Error: Failed to activate FCI."
+    exit 1
+fi
 echo "      -> FCI Active."
 sleep 5
 
 # ---------------------------------------------------------------------------
-# Run Hardware Tests with Retry Logic
+# Run Hardware Tests
 # ---------------------------------------------------------------------------
 echo "Running franka_ros2 hardware tests..."
 
-MAX_RETRIES=2  # Only retry once if constraint violations detected
-RETRY_DELAY=5  # seconds between retries
-TEST_SUCCESS=false
+# How long each example controller has to stay active, read by
+# franka_bringup.testing.controller_test_utils.
+export FRANKA_HW_TEST_CONTROLLER_RUN_SEC="${FRANKA_HW_TEST_CONTROLLER_RUN_SEC:-5}"
+echo "Example controller run duration: ${FRANKA_HW_TEST_CONTROLLER_RUN_SEC}s" \
+     "(FRANKA_HW_TEST_CONTROLLER_RUN_SEC)"
 
-for attempt in $(seq 1 $MAX_RETRIES); do
-    echo "Test attempt $attempt/$MAX_RETRIES..."
-    
-    rm -f reports/*.xml
-    colcon test \
-        --base-paths src \
-        --packages-select franka_bringup \
-        --event-handlers console_direct+ \
-        --ctest-args --tests-regex test_hardware
-    colcon test-result --verbose
-    TEST_EXIT_CODE=$?
-    
-    if [ $TEST_EXIT_CODE -eq 0 ]; then
-        echo "Tests passed on attempt $attempt"
-        TEST_SUCCESS=true
-        break
-    else
-        echo "Tests failed on attempt $attempt (exit code: $TEST_EXIT_CODE)"
-        
-        # Check if this is a retriable failure (communication constraints violation)
-        if colcon test-result --verbose | grep -q "communication.*constraint"; then
-            if [ $attempt -lt $MAX_RETRIES ]; then
-                echo "Detected communication constraint violation. Retrying in $RETRY_DELAY seconds..."
-                sleep $RETRY_DELAY
-                continue
-            else
-                echo "Max retries reached. Giving up."
-            fi
-        else
-            echo "Non-retriable failure detected. Not retrying."
-            break
-        fi
-    fi
-done
+# --repeat until-pass retries a failed test case immediately, FRANKA_HW_TEST_RETRY_COUNT
+# times. Every hardware test case is its own ctest test whose launch starts from a fresh
+# robot connection; example-suite cases include their preceding move_to_start run, so the
+# retry re-establishes the start pose first (see franka_bringup/CMakeLists.txt).
+echo "Retries per failed test case: $RETRY_COUNT (FRANKA_HW_TEST_RETRY_COUNT)"
+echo "Test case selection: $TEST_REGEX (ctest --tests-regex)"
+
+rm -f reports/*.xml
+"${TASKSET[@]}" colcon test \
+    --base-paths src \
+    --packages-select franka_bringup \
+    --event-handlers console_direct+ \
+    --return-code-on-test-failure \
+    --ctest-args --tests-regex "$TEST_REGEX" --no-tests=error \
+        --repeat "until-pass:$((RETRY_COUNT + 1))"
+TEST_EXIT_CODE=$?
+colcon test-result --verbose --test-result-base build/franka_bringup
 
 # ---------------------------------------------------------------------------
-# Teardown
+# Teardown (FCI deactivate, joint lock, token release) runs via the EXIT trap
+# registered above — on normal completion as well as on early exits and aborts.
 # ---------------------------------------------------------------------------
-echo "[4/6] Deactivating FCI..."
-call_api "/api/fci:deactivate" ''
-sleep 1
 
-echo "[5/6] Locking Joints..."
-call_api "/api/arm/joints:lock" ''
-
-echo "[6/6] Releasing Control Token..."
-call_api "/api/system/control-token:release" ''
-
-if [ "$TEST_SUCCESS" = false ]; then
+if [ $TEST_EXIT_CODE -ne 0 ]; then
     exit 1
 fi

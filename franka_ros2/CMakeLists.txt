@@ -31,4 +31,14 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 endif()
 
+# CI-only files (e.g. the controllers.ci.yaml overlay consumed by
+# franka.launch.py when FRANKA_CI_AGENT_CORE_LAYOUT is set).
+# Installed only when building tests.
+if(BUILD_TESTING)
+  install(
+    DIRECTORY .ci
+    DESTINATION share/${PROJECT_NAME}
+  )
+endif()
+
 ament_package()

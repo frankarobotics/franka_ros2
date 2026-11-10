@@ -10,6 +10,15 @@ Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazz
   hardware, ``tmrv0_2_joint_{0,1,2,3}/effort`` are no longer exported, custom URDFs omitting a
   joint state interface no longer export it, and declaring an unsupported joint state or command
   interface fails ``on_init()`` (`PRCUN-7230 <https://franka.atlassian.net/browse/PRCUN-7230>`_).
+* fix: ``franka_hardware`` restores the caller's thread scheduling after ``franka::Robot``
+  construction.
+* fix: ``franka_hardware`` fixes a ros2_control_node crash on shutdown (introspection registries
+  stay alive).
+* feat: ``joint_impedance_with_ik_example_controller.launch.py`` accepts ``robot_ips`` to override
+  the config file.
+* build: incldue zenoh-c/zenoh-cpp 1.10.1 and FlatBuffers 24.3.25 into the Docker image for
+  libfranka >= 0.22.
+* build: fix mobile_fr3_duo_trajectory_controller deps.
 
 v3.6.1 (2026-10-27)
 -------------------
@@ -102,7 +111,6 @@ Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazz
 * fix: ``move_absolute`` sampled the spine state on every feedback cycle,
   doubling the request rate during a move. The drive stops itself on a fault
   and this poll only reports it, so it now samples at most every 0.5 s.
-
 * fix: corrected the ips of the right and left robot.
 * fix: swerve drive controller parameters from yaml (rate limiting flag, cmd_vel topic,
   odometry and frame settings) are picked up by the controller and refreshed on reconfigure.

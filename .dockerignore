@@ -1,0 +1,7 @@
+# Keep the Docker build context small. Neither the image build (which only
+# needs package.xml / dependency.repos / franka_entrypoint.sh) nor the Jenkins
+# pipeline requires VCS data or local build artifacts in the context.
+**/.git
+/build
+/install
+/log

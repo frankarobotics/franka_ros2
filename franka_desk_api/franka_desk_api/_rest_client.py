@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Internal HTTPS REST client for Franka device APIs.
+"""
+Internal HTTPS REST client for Franka device APIs.
 
 This module is an implementation detail of franka_ros2 and is not part of the
 public API. It may change or be removed without notice.
@@ -30,7 +31,8 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 class _FrankaRestClient:
-    """Minimal HTTPS JSON client used by Franka device REST APIs.
+    """
+    Minimal HTTPS JSON client used by Franka device REST APIs.
 
     Builds URLs as ``https://{host}/{api_path}/{endpoint}`` with certificate
     verification disabled (same behaviour as Desk when opened by IP).
@@ -41,6 +43,8 @@ class _FrankaRestClient:
 
     def __init__(self, host: str, api_path: str, timeout: float):
         """
+        Initialize the REST client.
+
         :param host: IP address or hostname of the device.
         :param api_path: API path prefix without leading/trailing slashes,
             e.g. ``spine/api`` or ``battery/api``.
