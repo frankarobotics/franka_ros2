@@ -247,8 +247,9 @@
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
-      <state_interface name="velocity"/>
-      <param name="initial_value">0.0</param>
+      <state_interface name="velocity">
+        <param name="initial_value">0.0</param>
+      </state_interface>
       <state_interface name="effort"/>
     </joint>
     <joint name="fr3_joint2">
@@ -259,8 +260,9 @@
       <state_interface name="position">
         <param name="initial_value">-0.7853981633974483</param>
       </state_interface>
-      <state_interface name="velocity"/>
-      <param name="initial_value">0.0</param>
+      <state_interface name="velocity">
+        <param name="initial_value">0.0</param>
+      </state_interface>
       <state_interface name="effort"/>
     </joint>
     <joint name="fr3_joint3">
@@ -271,8 +273,9 @@
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
-      <state_interface name="velocity"/>
-      <param name="initial_value">0.0</param>
+      <state_interface name="velocity">
+        <param name="initial_value">0.0</param>
+      </state_interface>
       <state_interface name="effort"/>
     </joint>
     <joint name="fr3_joint4">
@@ -283,8 +286,9 @@
       <state_interface name="position">
         <param name="initial_value">-2.356194490192345</param>
       </state_interface>
-      <state_interface name="velocity"/>
-      <param name="initial_value">0.0</param>
+      <state_interface name="velocity">
+        <param name="initial_value">0.0</param>
+      </state_interface>
       <state_interface name="effort"/>
     </joint>
     <joint name="fr3_joint5">
@@ -295,8 +299,9 @@
       <state_interface name="position">
         <param name="initial_value">0.0</param>
       </state_interface>
-      <state_interface name="velocity"/>
-      <param name="initial_value">0.0</param>
+      <state_interface name="velocity">
+        <param name="initial_value">0.0</param>
+      </state_interface>
       <state_interface name="effort"/>
     </joint>
     <joint name="fr3_joint6">
@@ -307,8 +312,9 @@
       <state_interface name="position">
         <param name="initial_value">1.5707963267948966</param>
       </state_interface>
-      <state_interface name="velocity"/>
-      <param name="initial_value">0.0</param>
+      <state_interface name="velocity">
+        <param name="initial_value">0.0</param>
+      </state_interface>
       <state_interface name="effort"/>
     </joint>
     <joint name="fr3_joint7">
@@ -319,8 +325,9 @@
       <state_interface name="position">
         <param name="initial_value">0.7853981633974483</param>
       </state_interface>
-      <state_interface name="velocity"/>
-      <param name="initial_value">0.0</param>
+      <state_interface name="velocity">
+        <param name="initial_value">0.0</param>
+      </state_interface>
       <state_interface name="effort"/>
     </joint>
     <gpio name="vx">

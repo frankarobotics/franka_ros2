@@ -13,6 +13,11 @@ Forthcoming
   for the approximately two-second braking stop and topic publication pauses; after the
   block, inactive-state reads resume and publish the live reflex state; re-activate only
   the command controller, and stop the robot once during recovery
+* refactor: Migrate ``FrankaHardwareInterface`` off deprecated ``Handle`` export API. Joint state
+  interfaces are now exported from the URDF declarations rather than unconditionally: on real TMR
+  hardware, ``tmrv0_2_joint_{0,1,2,3}/effort`` are no longer exported, custom URDFs omitting a
+  joint state interface no longer export it, and declaring an unsupported joint state or command
+  interface fails ``on_init()`` (`PRCUN-7230 <https://franka.atlassian.net/browse/PRCUN-7230>`_).
 
 1.0.0 (2025-01-22)
 ------------------

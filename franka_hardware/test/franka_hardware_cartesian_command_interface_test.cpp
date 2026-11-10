@@ -540,6 +540,137 @@ TEST_F(
             hardware_interface::return_type::OK);
 }
 
+TEST_F(
+    FrankaCartesianCommandInterfaceTest,
+    givenCartesianVelocityWithElbowActive_whenVelocityWrittenBeforeFirstRead_thenPreservedVelocityAndBootstrappedElbowAreSent) {
+  const std::vector<double> expected_velocity{0.1, -0.2, 0.3, -0.4, 0.5, -0.6};
+  franka::RobotState robot_state;
+  robot_state.elbow = std::array<double, 2>{0.75, -1.0};
+  const std::vector<double> expected_elbow{robot_state.elbow.cbegin(), robot_state.elbow.cend()};
+
+  EXPECT_CALL(*default_mock_robot, stopRobot());
+  EXPECT_CALL(*default_mock_robot, initializeCartesianVelocityInterface());
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
+
+  std::vector<std::string> velocity_interface_names;
+  for (const auto& name : k_hw_cartesian_velocities_names) {
+    velocity_interface_names.push_back(name + "/" + k_cartesian_velocity_command_interface_name);
+  }
+  std::vector<std::string> elbow_interface_names;
+  for (const auto& name : k_hw_elbow_command_names) {
+    elbow_interface_names.push_back(name + "/" + k_elbow_command_interface_name);
+  }
+  std::vector<std::string> start_interface = velocity_interface_names;
+  start_interface.insert(start_interface.end(), elbow_interface_names.begin(),
+                         elbow_interface_names.end());
+  const std::vector<std::string> stop_interface = {};
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+
+  // Controller writes cartesian_velocity after the mode switch but before the first read().
+  setCommandValues(exported_command_interfaces_, velocity_interface_names, expected_velocity);
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+  ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+
+  EXPECT_CALL(*default_mock_robot, writeOnce(expected_velocity, expected_elbow)).Times(1);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::OK);
+}
+
+TEST_F(
+    FrankaCartesianCommandInterfaceTest,
+    givenCartesianVelocityWithElbowActive_whenCommandInterfacesWritten_thenWriteOnceReceivesValues) {
+  const std::vector<double> expected_velocity{0.1, -0.2, 0.3, -0.4, 0.5, -0.6};
+  const std::vector<double> expected_elbow{0.75, -1.0};
+
+  EXPECT_CALL(*default_mock_robot, stopRobot());
+  EXPECT_CALL(*default_mock_robot, initializeCartesianVelocityInterface());
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(franka::RobotState{}));
+
+  std::vector<std::string> velocity_interface_names;
+  for (const auto& name : k_hw_cartesian_velocities_names) {
+    velocity_interface_names.push_back(name + "/" + k_cartesian_velocity_command_interface_name);
+  }
+  std::vector<std::string> elbow_interface_names;
+  for (const auto& name : k_hw_elbow_command_names) {
+    elbow_interface_names.push_back(name + "/" + k_elbow_command_interface_name);
+  }
+  std::vector<std::string> start_interface = velocity_interface_names;
+  start_interface.insert(start_interface.end(), elbow_interface_names.begin(),
+                         elbow_interface_names.end());
+  const std::vector<std::string> stop_interface = {};
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+  ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+
+  setCommandValues(exported_command_interfaces_, velocity_interface_names, expected_velocity);
+  setCommandValues(exported_command_interfaces_, elbow_interface_names, expected_elbow);
+
+  EXPECT_CALL(*default_mock_robot, writeOnce(expected_velocity, expected_elbow)).Times(1);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::OK);
+}
+
+TEST_F(FrankaCartesianCommandInterfaceTest,
+       givenCartesianPoseWithElbowActive_whenCommandInterfacesWritten_thenWriteOnceReceivesValues) {
+  const std::vector<double> expected_pose{1.0, 2.0,  3.0,  4.0,  5.0,  6.0,  7.0,  8.0,
+                                          9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0};
+  const std::vector<double> expected_elbow{0.42, 1.0};
+
+  EXPECT_CALL(*default_mock_robot, stopRobot());
+  EXPECT_CALL(*default_mock_robot, initializeCartesianPoseInterface());
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(franka::RobotState{}));
+
+  std::vector<std::string> pose_interface_names;
+  for (const auto& name : k_hw_cartesian_pose_names) {
+    pose_interface_names.push_back(name + "/" + k_cartesian_pose_command_interface_name);
+  }
+  std::vector<std::string> elbow_interface_names;
+  for (const auto& name : k_hw_elbow_command_names) {
+    elbow_interface_names.push_back(name + "/" + k_elbow_command_interface_name);
+  }
+  std::vector<std::string> start_interface = pose_interface_names;
+  start_interface.insert(start_interface.end(), elbow_interface_names.begin(),
+                         elbow_interface_names.end());
+  const std::vector<std::string> stop_interface = {};
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+  ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+
+  setCommandValues(exported_command_interfaces_, pose_interface_names, expected_pose);
+  setCommandValues(exported_command_interfaces_, elbow_interface_names, expected_elbow);
+
+  EXPECT_CALL(*default_mock_robot, writeOnce(expected_pose, expected_elbow)).Times(1);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::OK);
+}
+
 int main(int argc, char** argv) {
   testing::InitGoogleTest(&argc, argv);
   rclcpp::init(0, nullptr);

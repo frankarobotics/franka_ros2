@@ -20,6 +20,8 @@
 #include <franka_hardware_mocks/franka_hardware_robot_mock.hpp>
 #include <hardware_interface/component_parser.hpp>
 #include <hardware_interface/hardware_info.hpp>
+#include <hardware_interface/system.hpp>
+#include <hardware_interface/types/hardware_component_params.hpp>
 #include <hardware_interface/types/hardware_interface_return_values.hpp>
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 
@@ -38,15 +40,26 @@ class FrankaCartesianCommandInterfaceTest
     ASSERT_EQ(parsed_hardware_infos.size(), number_of_expected_hardware_components);
 
     default_hardware_info = parsed_hardware_infos[0];
-    default_franka_hardware_interface.on_init(default_hardware_info);
+
+    auto initialized = makeInitializedSystem(std::move(franka_driver_), default_hardware_info);
+    ASSERT_EQ(initialized.state.id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+    hw_ = std::move(initialized.system);
+    exported_command_interfaces_ = std::move(initialized.command_interfaces);
   }
 
  protected:
   std::string robot_type{"fr3"};
   std::shared_ptr<MockRobot> default_mock_robot = std::make_shared<MockRobot>();
   hardware_interface::HardwareInfo default_hardware_info;
-  franka_hardware::FrankaHardwareInterface default_franka_hardware_interface{default_mock_robot,
-                                                                             robot_type};
+
+  // franka_driver_ is moved into hw_ in SetUp(). default_franka_hardware_interface stays a valid
+  // reference to the underlying object owned by hw_, allowing tests to invoke driver methods
+  // directly without the wrapper's lifecycle-state gating.
+  std::unique_ptr<franka_hardware::FrankaHardwareInterface> franka_driver_ =
+      std::make_unique<franka_hardware::FrankaHardwareInterface>(default_mock_robot, robot_type);
+  franka_hardware::FrankaHardwareInterface& default_franka_hardware_interface = *franka_driver_;
+  std::unique_ptr<hardware_interface::System> hw_;
+  std::vector<hardware_interface::CommandInterface::SharedPtr> exported_command_interfaces_;
 
   const std::vector<std::string> k_hw_cartesian_pose_names{
       "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"};

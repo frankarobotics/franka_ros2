@@ -165,10 +165,11 @@ class FrankaGazeboHardwareInterface : public gz_ros2_control::GazeboSimSystemInt
   std::vector<double> gravity_torques_;
 
   // Offline libfranka model built from the URDF, and the thin franka_hardware
-  // wrapper the semantic component dereferences. Mirrors franka_hardware's
-  // FrankaHardwareInterface: the StateInterface smuggles a pointer-to-pointer
-  // (&hw_model_ptr_) reinterpret_cast to double*, so hw_model_ptr_ must stay
-  // alive and stable for the controller's lifetime.
+  // wrapper the semantic component dereferences. Matches the bit pattern
+  // franka_hardware::FrankaHardwareInterface pushes via
+  // set_state(std::bit_cast<double>(hw_franka_model_ptr_)): here the
+  // StateInterface aliases &hw_model_ptr_ as double*, so hw_model_ptr_ must
+  // stay alive and stable for the controller's lifetime.
   std::unique_ptr<franka::Model> franka_model_;
   std::unique_ptr<franka_hardware::Model> hw_model_;
   franka_hardware::Model* hw_model_ptr_ = nullptr;

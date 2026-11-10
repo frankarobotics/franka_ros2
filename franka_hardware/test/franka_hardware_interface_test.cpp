@@ -15,11 +15,14 @@
 #include <gmock/gmock.h>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <condition_variable>
 #include <exception>
 #include <future>
 #include <mutex>
 #include <rclcpp/rclcpp.hpp>
+#include <shared_mutex>
 
 #include <franka_hardware/franka_hardware_interface.hpp>
 #include <franka_hardware/model.hpp>
@@ -27,6 +30,8 @@
 
 #include <hardware_interface/component_parser.hpp>
 #include <hardware_interface/hardware_info.hpp>
+#include <hardware_interface/system.hpp>
+#include <hardware_interface/types/hardware_component_params.hpp>
 #include <hardware_interface/types/hardware_interface_return_values.hpp>
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 
@@ -80,49 +85,66 @@ class FrankaHardwareInterfaceTest : public ::testing::TestWithParam<std::string>
     ASSERT_EQ(parsed_hardware_infos.size(), number_of_expected_hardware_components);
 
     default_hardware_info = parsed_hardware_infos[0];
-    default_franka_hardware_interface.on_init(default_hardware_info);
+    InitializeHardwareComponent(default_hardware_info);
+  }
+
+  // Wraps the driver in hardware_interface::System, as the real resource_manager does, and
+  // exports and configures interfaces exactly once so cached handles are populated.
+  auto InitializeHardwareComponent(const hardware_interface::HardwareInfo& hardware_info)
+      -> rclcpp_lifecycle::State {
+    auto initialized = makeInitializedSystem(std::move(franka_driver_), hardware_info);
+    hw_ = std::move(initialized.system);
+    exported_state_interfaces_ = std::move(initialized.state_interfaces);
+    exported_command_interfaces_ = std::move(initialized.command_interfaces);
+    return initialized.state;
   }
 
  protected:
   std::string robot_type{"fr3"};
   std::shared_ptr<MockRobot> default_mock_robot = std::make_shared<MockRobot>();
   hardware_interface::HardwareInfo default_hardware_info;
-  TestableFrankaHardwareInterface default_franka_hardware_interface{default_mock_robot, robot_type};
+
+  // franka_driver_ is moved into hw_ in InitializeHardwareComponent().
+  // default_franka_hardware_interface stays a valid reference to the underlying object owned by
+  // hw_, allowing tests to invoke driver methods directly without the wrapper's lifecycle-state
+  // gating.
+  std::unique_ptr<TestableFrankaHardwareInterface> franka_driver_ =
+      std::make_unique<TestableFrankaHardwareInterface>(default_mock_robot, robot_type);
+  TestableFrankaHardwareInterface& default_franka_hardware_interface = *franka_driver_;
+  std::unique_ptr<hardware_interface::System> hw_;
+  std::vector<hardware_interface::StateInterface::ConstSharedPtr> exported_state_interfaces_;
+  std::vector<hardware_interface::CommandInterface::SharedPtr> exported_command_interfaces_;
   MockModel mock_model_;
 
   auto readAndExportStates(const franka::RobotState& robot_state = franka::RobotState{})
-      -> std::vector<hardware_interface::StateInterface> {
+      -> std::vector<hardware_interface::StateInterface::ConstSharedPtr>& {
     EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
     EXPECT_CALL(*default_mock_robot, getModel()).WillOnce(testing::Return(&mock_model_));
     auto time = rclcpp::Time(0);
     auto duration = rclcpp::Duration(0, 0);
     EXPECT_EQ(default_franka_hardware_interface.read(time, duration),
               hardware_interface::return_type::OK);
-    return default_franka_hardware_interface.export_state_interfaces();
+    return exported_state_interfaces_;
   }
 
   static auto assertExportedJointStatesMatch(
-      std::vector<hardware_interface::StateInterface>& states,
+      std::vector<hardware_interface::StateInterface::ConstSharedPtr>& states,
       const std::string& robot_type_name,
       const franka::RobotState& expected) -> void {
-    auto find_state = [&states](const std::string& name) {
-      return std::find_if(states.begin(), states.end(),
-                          [&name](const auto& state) { return state.get_name() == name; });
-    };
     for (size_t joint_index = 0; joint_index < k_number_of_joints; ++joint_index) {
       const std::string joint_name =
           robot_type_name + "_" + k_joint_name + std::to_string(joint_index + 1);
 
-      auto position = find_state(joint_name + "/" + k_position_controller);
-      ASSERT_NE(position, states.end()) << "Missing: " << joint_name << "/position";
+      auto position = findStateInterface(states, joint_name + "/" + k_position_controller);
+      ASSERT_NE(position, nullptr) << "Missing: " << joint_name << "/position";
       EXPECT_NEAR(position->get_optional().value_or(-1.0), expected.q.at(joint_index), k_EPS);
 
-      auto velocity = find_state(joint_name + "/" + k_velocity_controller);
-      ASSERT_NE(velocity, states.end()) << "Missing: " << joint_name << "/velocity";
+      auto velocity = findStateInterface(states, joint_name + "/" + k_velocity_controller);
+      ASSERT_NE(velocity, nullptr) << "Missing: " << joint_name << "/velocity";
       EXPECT_NEAR(velocity->get_optional().value_or(-1.0), expected.dq.at(joint_index), k_EPS);
 
-      auto effort = find_state(joint_name + "/" + k_effort_controller);
-      ASSERT_NE(effort, states.end()) << "Missing: " << joint_name << "/effort";
+      auto effort = findStateInterface(states, joint_name + "/" + k_effort_controller);
+      ASSERT_NE(effort, nullptr) << "Missing: " << joint_name << "/effort";
       EXPECT_NEAR(effort->get_optional().value_or(-1.0), expected.tau_J.at(joint_index), k_EPS);
     }
   }
@@ -167,6 +189,9 @@ auto FrankaHardwareInterfaceTest::get_param_service_response(
   response = *result.get();
 }
 
+// These two tests exercise on_init() directly on a standalone driver instance rather than the
+// fixture's default_franka_hardware_interface, which has already been through initialize() and
+// export_*_interfaces() via hw_ in SetUp().
 TEST_F(FrankaHardwareInterfaceTest, givenUnsupportedURDFVersion_thenReturnError) {
   auto urdf_string =
       readFileToString(TEST_CASE_DIRECTORY + robot_type + "_unsupported_version.urdf");
@@ -175,8 +200,9 @@ TEST_F(FrankaHardwareInterfaceTest, givenUnsupportedURDFVersion_thenReturnError)
 
   ASSERT_EQ(parsed_hardware_infos.size(), number_of_expected_hardware_components);
 
-  default_hardware_info = parsed_hardware_infos[0];
-  auto return_type = default_franka_hardware_interface.on_init(default_hardware_info);
+  auto standalone_mock_robot = std::make_shared<MockRobot>();
+  franka_hardware::FrankaHardwareInterface standalone_interface{standalone_mock_robot, robot_type};
+  auto return_type = standalone_interface.on_init(parsed_hardware_infos[0]);
 
   ASSERT_EQ(return_type,
             rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::ERROR);
@@ -189,21 +215,21 @@ TEST_F(FrankaHardwareInterfaceTest, givenFR3ComponentInfo_whenOnInitCalled_expec
 
   ASSERT_EQ(parsed_hardware_infos.size(), number_of_expected_hardware_components);
 
-  auto return_type = default_franka_hardware_interface.on_init(parsed_hardware_infos[0]);
+  auto standalone_mock_robot = std::make_shared<MockRobot>();
+  franka_hardware::FrankaHardwareInterface standalone_interface{standalone_mock_robot, robot_type};
+  auto return_type = standalone_interface.on_init(parsed_hardware_infos[0]);
 
   ASSERT_EQ(return_type,
             rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS);
 }
 
 TEST_F(FrankaHardwareInterfaceTest, givenFR3CommandInterfaces_thenNumberIsSetupCorrectly) {
-  const auto command_interfaces = default_franka_hardware_interface.export_command_interfaces();
-
   const auto number_of_fr3_command_interfaces = 7 + 7 + 7  // for joint command interfaces
                                                 + 6    // for cartesian velocity command interfaces
                                                 + 2    // for elbow command interfaces
                                                 + 16;  // for cartesian pose command interfaces
 
-  ASSERT_EQ(command_interfaces.size(), number_of_fr3_command_interfaces);
+  ASSERT_EQ(exported_command_interfaces_.size(), number_of_fr3_command_interfaces);
 }
 
 TEST_F(FrankaHardwareInterfaceTest, givenThatTheRobotInterfacesSet_whenReadCalled_returnOk) {
@@ -225,42 +251,36 @@ TEST_F(
     givenThatTheRobotInterfacesAreSet_whenCallExportState_returnZeroValuesAndCorrectInterfaceNames) {
   auto states = readAndExportStates();
 
-  // Helper to find state interface by name
-  auto findState = [&states](const std::string& name) {
-    return std::find_if(states.begin(), states.end(),
-                        [&name](const auto& s) { return s.get_name() == name; });
-  };
-
   // Verify joint state interfaces exist with correct initial values
   for (size_t i = 1; i <= k_number_of_joints; i++) {
     const std::string joint_name = robot_type + "_" + k_joint_name + std::to_string(i);
 
-    auto pos = findState(joint_name + "/" + k_position_controller);
-    ASSERT_NE(pos, states.end()) << "Missing: " << joint_name << "/position";
+    auto pos = findStateInterface(states, joint_name + "/" + k_position_controller);
+    ASSERT_NE(pos, nullptr) << "Missing: " << joint_name << "/position";
     ASSERT_EQ(pos->get_optional().value_or(-1.0), 0.0);
 
-    auto vel = findState(joint_name + "/" + k_velocity_controller);
-    ASSERT_NE(vel, states.end()) << "Missing: " << joint_name << "/velocity";
+    auto vel = findStateInterface(states, joint_name + "/" + k_velocity_controller);
+    ASSERT_NE(vel, nullptr) << "Missing: " << joint_name << "/velocity";
     ASSERT_EQ(vel->get_optional().value_or(-1.0), 0.0);
 
-    auto eff = findState(joint_name + "/" + k_effort_controller);
-    ASSERT_NE(eff, states.end()) << "Missing: " << joint_name << "/effort";
+    auto eff = findStateInterface(states, joint_name + "/" + k_effort_controller);
+    ASSERT_NE(eff, nullptr) << "Missing: " << joint_name << "/effort";
     ASSERT_EQ(eff->get_optional().value_or(-1.0), 0.0);
   }
 
   // Verify special interfaces exist
-  ASSERT_NE(findState(robot_type + "/robot_state"), states.end());
-  ASSERT_NE(findState(robot_type + "/robot_model"), states.end());
-  ASSERT_NE(findState(robot_type + "/robot_time"), states.end());
+  ASSERT_NE(findStateInterface(states, robot_type + "/robot_state"), nullptr);
+  ASSERT_NE(findStateInterface(states, robot_type + "/robot_model"), nullptr);
+  ASSERT_NE(findStateInterface(states, robot_type + "/robot_time"), nullptr);
 
   // Verify F/T sensor interfaces exist
   const std::string sensor_name = robot_type + "_tcp";
-  ASSERT_NE(findState(sensor_name + "/force.x"), states.end());
-  ASSERT_NE(findState(sensor_name + "/force.y"), states.end());
-  ASSERT_NE(findState(sensor_name + "/force.z"), states.end());
-  ASSERT_NE(findState(sensor_name + "/torque.x"), states.end());
-  ASSERT_NE(findState(sensor_name + "/torque.y"), states.end());
-  ASSERT_NE(findState(sensor_name + "/torque.z"), states.end());
+  ASSERT_NE(findStateInterface(states, sensor_name + "/force.x"), nullptr);
+  ASSERT_NE(findStateInterface(states, sensor_name + "/force.y"), nullptr);
+  ASSERT_NE(findStateInterface(states, sensor_name + "/force.z"), nullptr);
+  ASSERT_NE(findStateInterface(states, sensor_name + "/torque.x"), nullptr);
+  ASSERT_NE(findStateInterface(states, sensor_name + "/torque.y"), nullptr);
+  ASSERT_NE(findStateInterface(states, sensor_name + "/torque.z"), nullptr);
 
   // Verify total number of interfaces
   ASSERT_EQ(states.size(), kStateInterfaceSize);
@@ -272,26 +292,38 @@ TEST_F(
   auto states = readAndExportStates();
   MockModel* model_address = &mock_model_;
 
-  ASSERT_EQ(states[22].get_name(),
-            "fr3/robot_model");  // joint states (3*7) + robot state (1)
-
-  EXPECT_NEAR(states[22].get_optional().value_or(0.0),     // joint states (3*7) + robot state (1)
-              *reinterpret_cast<double*>(&model_address),  // NOLINT
-              k_EPS);                                      // testing that the casted mock_model ptr
-                                                           // is correctly pushed to state interface
+  const auto robot_model_state = findStateInterface(states, "fr3/robot_model");
+  ASSERT_NE(robot_model_state, nullptr);
+  ASSERT_TRUE(robot_model_state->get_optional().has_value());
+  EXPECT_EQ(std::bit_cast<MockModel*>(robot_model_state->get_optional().value()), model_address);
 }
 
 TEST_F(
     FrankaHardwareInterfaceTest,
     given_that_the_robot_interfaces_are_set_when_call_export_state_interface_robot_state_interface_exists) {
-  auto states = readAndExportStates();
+  using StateBox = realtime_tools::RealtimeThreadSafeBox<franka::RobotState>;
+  const auto robot_state_before_read =
+      findStateInterface(exported_state_interfaces_, "fr3/robot_state");
+  ASSERT_NE(robot_state_before_read, nullptr);
+  ASSERT_TRUE(robot_state_before_read->get_optional().has_value());
+  // Seeded in on_configure() even before the first read().
+  const auto* box_before_read =
+      std::bit_cast<const StateBox*>(robot_state_before_read->get_optional().value());
+  ASSERT_NE(box_before_read, nullptr);
 
-  ASSERT_EQ(states[21].get_name(),
-            "fr3/robot_state");  // joint states (3*7) , then comes robot state
+  franka::RobotState expected_state;
+  expected_state.q = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7};
+  auto states = readAndExportStates(expected_state);
+
+  const auto robot_state_state = findStateInterface(states, "fr3/robot_state");
+  ASSERT_NE(robot_state_state, nullptr);
+  ASSERT_TRUE(robot_state_state->get_optional().has_value());
 
   // The state interface exports a pointer to the RealtimeThreadSafeBox.
-  // Verify it is a valid (non-zero) pointer value.
-  ASSERT_NE(states[21].get_optional().value_or(0.0), 0.0);
+  const auto* box_after_read =
+      std::bit_cast<const StateBox*>(robot_state_state->get_optional().value());
+  EXPECT_EQ(box_after_read, box_before_read);
+  EXPECT_EQ(box_after_read->get().q, expected_state.q);
 }
 
 TEST_F(FrankaHardwareInterfaceTest,
@@ -307,24 +339,26 @@ TEST_F(FrankaHardwareInterfaceTest,
       sensor_name + "/torque.x", sensor_name + "/torque.y", sensor_name + "/torque.z"};
 
   for (size_t i = 0; i < interface_names.size(); i++) {
-    auto it = std::find_if(states.begin(), states.end(), [&](const auto& state) {
-      return state.get_name() == interface_names[i];
-    });
-    ASSERT_NE(it, states.end()) << "Missing: " << interface_names[i];
-    EXPECT_NEAR(it->get_optional().value_or(0.0), robot_state.K_F_ext_hat_K[i], k_EPS)
+    const auto state = findStateInterface(states, interface_names[i]);
+    ASSERT_NE(state, nullptr) << "Missing: " << interface_names[i];
+    EXPECT_NEAR(state->get_optional().value_or(0.0), robot_state.K_F_ext_hat_K[i], k_EPS)
         << "Value mismatch for " << interface_names[i];
   }
 }
 
 TEST_F(FrankaHardwareInterfaceTest,
        givenNoSensorInURDF_whenExportStateInterfaces_thenNoForceTorqueInterfacesRegistered) {
-  // Simulate a hardware component without sensor declarations (e.g. mobile base)
+  // Simulate a hardware component without sensor declarations
   auto hardware_info_no_sensor = default_hardware_info;
   hardware_info_no_sensor.sensors.clear();
 
   auto mock_robot = std::make_shared<MockRobot>();
-  franka_hardware::FrankaHardwareInterface hw_interface{mock_robot, robot_type};
-  hw_interface.on_init(hardware_info_no_sensor);
+  auto driver = std::make_unique<franka_hardware::FrankaHardwareInterface>(mock_robot, robot_type);
+  franka_hardware::FrankaHardwareInterface& hw_interface = *driver;
+
+  auto initialized = makeInitializedSystem(std::move(driver), hardware_info_no_sensor);
+  ASSERT_EQ(initialized.state.id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  auto& states = initialized.state_interfaces;
 
   franka::RobotState robot_state;
   MockModel mock_model;
@@ -335,16 +369,15 @@ TEST_F(FrankaHardwareInterfaceTest,
   auto time = rclcpp::Time(0);
   auto duration = rclcpp::Duration(0, 0);
   hw_interface.read(time, duration);
-  auto states = hw_interface.export_state_interfaces();
 
   ASSERT_EQ(states.size(), kStateInterfaceSizeWithoutSensor);
 
   // Verify no F/T interfaces exist
   for (const auto& state : states) {
-    ASSERT_EQ(state.get_name().find("force."), std::string::npos)
-        << "Unexpected F/T interface: " << state.get_name();
-    ASSERT_EQ(state.get_name().find("torque."), std::string::npos)
-        << "Unexpected F/T interface: " << state.get_name();
+    ASSERT_EQ(state->get_name().find("force."), std::string::npos)
+        << "Unexpected F/T interface: " << state->get_name();
+    ASSERT_EQ(state->get_name().find("torque."), std::string::npos)
+        << "Unexpected F/T interface: " << state->get_name();
   }
 }
 
@@ -940,7 +973,7 @@ TEST_F(FrankaHardwareInterfaceTest,
   ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
             hardware_interface::return_type::OK);
 
-  auto states = default_franka_hardware_interface.export_state_interfaces();
+  auto& states = exported_state_interfaces_;
   assertExportedJointStatesMatch(states, robot_type, pre_fault_state);
 
   // ControlException latches the fault and returns OK without refreshing exported state.
@@ -1056,7 +1089,7 @@ TEST_F(FrankaHardwareInterfaceTest,
   ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
             hardware_interface::return_type::OK);
 
-  auto states = default_franka_hardware_interface.export_state_interfaces();
+  auto& states = exported_state_interfaces_;
   assertExportedJointStatesMatch(states, robot_type, robot_state);
 
   ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
@@ -1560,6 +1593,525 @@ TEST_F(FrankaHardwareInterfaceTest, givenRuntimeErrorDuringWrite_whenWriteCalled
   auto duration = rclcpp::Duration(0, 0);
   ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
             hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::ERROR);
+}
+
+TEST_F(FrankaHardwareInterfaceTest,
+       givenOnActivateCalled_whenInspectingExportedCommandInterfaces_thenAllHoldFiniteValues) {
+  franka::RobotState robot_state;
+  MockModel mock_model;
+  MockModel* model_address = &mock_model;
+
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
+  EXPECT_CALL(*default_mock_robot, getModel()).WillOnce(testing::Return(model_address));
+
+  ASSERT_EQ(default_franka_hardware_interface.on_activate(rclcpp_lifecycle::State()),
+            CallbackReturn::SUCCESS);
+
+  ASSERT_FALSE(exported_command_interfaces_.empty());
+  for (const auto& command_interface : exported_command_interfaces_) {
+    const auto value = command_interface->get_optional();
+    ASSERT_TRUE(value.has_value())
+        << "Unreadable command interface: " << command_interface->get_name();
+    EXPECT_TRUE(std::isfinite(*value))
+        << "Non-finite value on command interface: " << command_interface->get_name();
+  }
+}
+
+TEST_P(FrankaHardwareInterfaceTest,
+       givenJointCommandModeActive_whenCommandInterfacesWritten_thenWriteOnceReceivesValues) {
+  const std::string command_interface_type = GetParam();
+  const std::vector<double> expected_commands{0.11, -0.22, 0.33, -0.44, 0.55, -0.66, 0.77};
+
+  franka::RobotState robot_state;
+  MockModel mock_model;
+  MockModel* model_address = &mock_model;
+
+  EXPECT_CALL(*default_mock_robot, stopRobot()).Times(testing::AnyNumber());
+  EXPECT_CALL(*default_mock_robot, getModel()).WillRepeatedly(testing::Return(model_address));
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillRepeatedly(testing::Return(robot_state));
+  if (command_interface_type == k_effort_controller) {
+    EXPECT_CALL(*default_mock_robot, initializeTorqueInterface());
+  } else if (command_interface_type == k_velocity_controller) {
+    EXPECT_CALL(*default_mock_robot, initializeJointVelocityInterface());
+  } else if (command_interface_type == k_position_controller) {
+    EXPECT_CALL(*default_mock_robot, initializeJointPositionInterface());
+  }
+
+  std::vector<std::string> start_interface;
+  for (size_t i = 0; i < default_hardware_info.joints.size(); i++) {
+    start_interface.push_back(k_robot_type + "_" + k_joint_name + std::to_string(i + 1) + "/" +
+                              command_interface_type);
+  }
+  const std::vector<std::string> stop_interface = {};
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(start_interface,
+                                                                          stop_interface),
+            hardware_interface::return_type::OK);
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+  ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+
+  setCommandValues(exported_command_interfaces_, start_interface, expected_commands);
+
+  EXPECT_CALL(*default_mock_robot, writeOnce(expected_commands)).Times(1);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::OK);
+}
+
+TEST_F(
+    FrankaHardwareInterfaceTest,
+    givenNonZeroEffortHandlesDuringSwitch_whenAsyncWriteSkips_thenZeroFillPreservedForFirstWriteOnce) {
+  franka::RobotState robot_state;
+  MockModel mock_model;
+  MockModel* model_address = &mock_model;
+
+  EXPECT_CALL(*default_mock_robot, getModel()).WillRepeatedly(testing::Return(model_address));
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillRepeatedly(testing::Return(robot_state));
+  EXPECT_CALL(*default_mock_robot, stopRobot()).Times(testing::AnyNumber());
+
+  ASSERT_EQ(default_franka_hardware_interface.on_activate(rclcpp_lifecycle::State()),
+            CallbackReturn::SUCCESS);
+  testing::Mock::VerifyAndClearExpectations(default_mock_robot.get());
+
+  // Pre-populate exported effort handles with non-zero stale torques from a previous controller.
+  std::vector<std::string> start_interface;
+  std::vector<double> stale_torques;
+  for (size_t i = 0; i < default_hardware_info.joints.size(); ++i) {
+    start_interface.push_back(k_robot_type + "_" + k_joint_name + std::to_string(i + 1) + "/" +
+                              k_effort_controller);
+    stale_torques.push_back(5.0 + static_cast<double>(i));
+  }
+  setCommandValues(exported_command_interfaces_, start_interface, stale_torques);
+
+  std::mutex handshake_mutex;
+  std::condition_variable switch_entered_cv;
+  std::condition_variable proceed_cv;
+  bool switch_entered = false;
+  bool proceed = false;
+
+  EXPECT_CALL(*default_mock_robot, getModel()).WillRepeatedly(testing::Return(model_address));
+  EXPECT_CALL(*default_mock_robot, stopRobot()).Times(testing::AnyNumber());
+  EXPECT_CALL(*default_mock_robot, initializeTorqueInterface())
+      .WillOnce(testing::InvokeWithoutArgs([&]() {
+        {
+          std::lock_guard<std::mutex> handshake_lock(handshake_mutex);
+          switch_entered = true;
+        }
+        switch_entered_cv.notify_one();
+        std::unique_lock<std::mutex> handshake_lock(handshake_mutex);
+        proceed_cv.wait(handshake_lock, [&]() { return proceed; });
+      }));
+
+  const std::vector<std::string> stop_interface = {};
+
+  auto switch_result = hardware_interface::return_type::ERROR;
+  std::thread switch_thread([&]() {
+    default_franka_hardware_interface.prepare_command_mode_switch(start_interface, stop_interface);
+    switch_result = default_franka_hardware_interface.perform_command_mode_switch(start_interface,
+                                                                                  stop_interface);
+  });
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+
+  {
+    std::unique_lock<std::mutex> handshake_lock(handshake_mutex);
+    switch_entered_cv.wait(handshake_lock, [&]() { return switch_entered; });
+  }
+  // Concurrent write() while initializeTorqueInterface() holds control_mutex_ must skip without
+  // pulling the stale non-zero handle values into hw_effort_commands_.
+  auto skipped_write = std::async(std::launch::async, [&]() {
+    return default_franka_hardware_interface.write(time, duration);
+  });
+  const bool write_returned =
+      skipped_write.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  {
+    std::lock_guard<std::mutex> handshake_lock(handshake_mutex);
+    proceed = true;
+  }
+  proceed_cv.notify_one();
+  switch_thread.join();
+  ASSERT_TRUE(write_returned) << "write() blocked on control_mutex_ during a mode switch";
+  ASSERT_EQ(skipped_write.get(), hardware_interface::return_type::OK);
+  ASSERT_EQ(switch_result, hardware_interface::return_type::OK);
+  testing::Mock::VerifyAndClearExpectations(default_mock_robot.get());
+
+  // First post-switch read() + write() must send zeros, not the pre-switch stale torques.
+  EXPECT_CALL(*default_mock_robot, getModel()).WillRepeatedly(testing::Return(model_address));
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
+  EXPECT_CALL(*default_mock_robot, writeOnce(std::vector<double>{0, 0, 0, 0, 0, 0, 0})).Times(1);
+  ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::OK);
+}
+
+TEST_F(FrankaHardwareInterfaceTest,
+       givenMoreJointsThanSupportedInURDF_whenOnInitCalled_thenReturnsError) {
+  auto hardware_info_extra_joint = default_hardware_info;
+  hardware_info_extra_joint.joints.push_back(hardware_info_extra_joint.joints.front());
+
+  auto standalone_mock_robot = std::make_shared<MockRobot>();
+  franka_hardware::FrankaHardwareInterface standalone_interface{standalone_mock_robot, robot_type};
+  ASSERT_EQ(standalone_interface.on_init(hardware_info_extra_joint), CallbackReturn::ERROR);
+}
+
+TEST_F(FrankaHardwareInterfaceTest,
+       givenOutOfBoundsGpioIndexInURDF_whenOnInitCalled_thenReturnsError) {
+  auto hardware_info_bad_gpio = default_hardware_info;
+  ASSERT_FALSE(hardware_info_bad_gpio.gpios.empty());
+  hardware_info_bad_gpio.gpios.front().parameters["index"] = "99";
+
+  auto standalone_mock_robot = std::make_shared<MockRobot>();
+  franka_hardware::FrankaHardwareInterface standalone_interface{standalone_mock_robot, robot_type};
+  ASSERT_EQ(standalone_interface.on_init(hardware_info_bad_gpio), CallbackReturn::ERROR);
+}
+
+TEST_F(
+    FrankaHardwareInterfaceTest,
+    givenOmittedJointEffortStateInterfaceInURDF_whenConfigured_thenSucceedsAndExportsOnlyDeclared) {
+  auto hardware_info_omitted_effort = default_hardware_info;
+  ASSERT_FALSE(hardware_info_omitted_effort.joints.empty());
+  const std::string first_joint_name = hardware_info_omitted_effort.joints.front().name;
+  hardware_info_omitted_effort.joints.front().state_interfaces.pop_back();
+
+  auto standalone_mock_robot = std::make_shared<MockRobot>();
+  auto driver =
+      std::make_unique<franka_hardware::FrankaHardwareInterface>(standalone_mock_robot, robot_type);
+  franka_hardware::FrankaHardwareInterface& hw_interface = *driver;
+  auto initialized = makeInitializedSystem(std::move(driver), hardware_info_omitted_effort);
+  ASSERT_EQ(initialized.state.id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+
+  EXPECT_NE(findStateInterface(initialized.state_interfaces,
+                               first_joint_name + "/" + k_position_controller),
+            nullptr);
+  EXPECT_NE(findStateInterface(initialized.state_interfaces,
+                               first_joint_name + "/" + k_velocity_controller),
+            nullptr);
+  EXPECT_EQ(findStateInterface(initialized.state_interfaces,
+                               first_joint_name + "/" + k_effort_controller),
+            nullptr);
+
+  franka::RobotState robot_state;
+  robot_state.q.at(0) = 0.42;
+  robot_state.dq.at(0) = -0.15;
+  MockModel mock_model;
+  EXPECT_CALL(*standalone_mock_robot, getModel()).WillOnce(testing::Return(&mock_model));
+  EXPECT_CALL(*standalone_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
+
+  ASSERT_EQ(hw_interface.read(rclcpp::Time(0, 0), rclcpp::Duration(0, 0)),
+            hardware_interface::return_type::OK);
+  EXPECT_NEAR(findStateInterface(initialized.state_interfaces,
+                                 first_joint_name + "/" + k_position_controller)
+                  ->get_optional()
+                  .value_or(0.0),
+              0.42, k_EPS);
+  EXPECT_NEAR(findStateInterface(initialized.state_interfaces,
+                                 first_joint_name + "/" + k_velocity_controller)
+                  ->get_optional()
+                  .value_or(0.0),
+              -0.15, k_EPS);
+}
+
+TEST_F(FrankaHardwareInterfaceTest,
+       givenUnsupportedJointStateInterfaceInURDF_whenOnInitCalled_thenReturnsError) {
+  auto hardware_info_bad_state = default_hardware_info;
+  ASSERT_FALSE(hardware_info_bad_state.joints.empty());
+  hardware_interface::InterfaceInfo unsupported_state;
+  unsupported_state.name = hardware_interface::HW_IF_ACCELERATION;
+  hardware_info_bad_state.joints.front().state_interfaces.push_back(unsupported_state);
+
+  auto standalone_mock_robot = std::make_shared<MockRobot>();
+  franka_hardware::FrankaHardwareInterface standalone_interface{standalone_mock_robot, robot_type};
+  ASSERT_EQ(standalone_interface.on_init(hardware_info_bad_state), CallbackReturn::ERROR);
+}
+
+TEST_F(
+    FrankaHardwareInterfaceTest,
+    givenTmrHardwareInfo_whenConfiguredReadAndCartesianVelocityWritten_thenUpdatesStatesAndWritesCommand) {
+  static constexpr size_t kTmrDriveJointCount = 4;
+  const std::string tmr_robot_type{"tmrv0_2"};
+
+  hardware_interface::HardwareInfo tmr_info;
+  tmr_info.name = "TmrHardware";
+  tmr_info.type = "system";
+  tmr_info.hardware_parameters["version"] = "1.1.0";
+  tmr_info.hardware_parameters["robot_ip"] = "172.16.0.2";
+  tmr_info.hardware_parameters["robot_type"] = tmr_robot_type;
+
+  for (size_t i = 0; i < kTmrDriveJointCount; ++i) {
+    hardware_interface::ComponentInfo joint;
+    joint.name = tmr_robot_type + "_joint_" + std::to_string(i);
+    hardware_interface::InterfaceInfo cmd_info;
+    cmd_info.name =
+        (i % 2 == 0) ? hardware_interface::HW_IF_POSITION : hardware_interface::HW_IF_VELOCITY;
+    joint.command_interfaces.push_back(cmd_info);
+
+    hardware_interface::InterfaceInfo pos_state;
+    pos_state.name = hardware_interface::HW_IF_POSITION;
+    pos_state.initial_value = "0.0";
+    joint.state_interfaces.push_back(pos_state);
+
+    hardware_interface::InterfaceInfo vel_state;
+    vel_state.name = hardware_interface::HW_IF_VELOCITY;
+    vel_state.initial_value = "0.0";
+    joint.state_interfaces.push_back(vel_state);
+
+    tmr_info.joints.push_back(joint);
+  }
+
+  const std::array<std::string, 6> cartesian_velocity_axes{"vx", "vy", "vz", "wx", "wy", "wz"};
+  std::vector<std::string> cartesian_velocity_interface_names;
+  for (size_t i = 0; i < cartesian_velocity_axes.size(); ++i) {
+    hardware_interface::ComponentInfo gpio;
+    gpio.name = cartesian_velocity_axes.at(i);
+    gpio.parameters["index"] = std::to_string(i);
+    hardware_interface::InterfaceInfo cmd_info;
+    cmd_info.name = "cartesian_velocity";
+    gpio.command_interfaces.push_back(cmd_info);
+    tmr_info.gpios.push_back(gpio);
+    cartesian_velocity_interface_names.push_back(gpio.name + "/cartesian_velocity");
+  }
+
+  auto tmr_mock_robot = std::make_shared<MockRobot>();
+  auto driver =
+      std::make_unique<franka_hardware::FrankaHardwareInterface>(tmr_mock_robot, tmr_robot_type);
+  franka_hardware::FrankaHardwareInterface& tmr_hw = *driver;
+  auto initialized = makeInitializedSystem(std::move(driver), tmr_info);
+  ASSERT_EQ(initialized.state.id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+
+  franka::RobotState robot_state;
+  robot_state.q = {0.1, 0.2, 0.3, 0.4, 0.0, 0.0, 0.0};
+  robot_state.dq = {-0.1, -0.2, -0.3, -0.4, 0.0, 0.0, 0.0};
+  MockModel mock_model;
+  EXPECT_CALL(*tmr_mock_robot, getModel()).WillRepeatedly(testing::Return(&mock_model));
+  EXPECT_CALL(*tmr_mock_robot, readOnce()).WillRepeatedly(testing::Return(robot_state));
+  EXPECT_CALL(*tmr_mock_robot, stopRobot()).Times(testing::AnyNumber());
+  EXPECT_CALL(*tmr_mock_robot, initializeCartesianVelocityInterface());
+
+  ASSERT_EQ(tmr_hw.on_activate(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+
+  for (size_t i = 0; i < kTmrDriveJointCount; ++i) {
+    const std::string joint_name = tmr_robot_type + "_joint_" + std::to_string(i);
+    const auto pos_handle =
+        findStateInterface(initialized.state_interfaces, joint_name + "/position");
+    const auto vel_handle =
+        findStateInterface(initialized.state_interfaces, joint_name + "/velocity");
+    const auto eff_handle =
+        findStateInterface(initialized.state_interfaces, joint_name + "/effort");
+    ASSERT_NE(pos_handle, nullptr);
+    ASSERT_NE(vel_handle, nullptr);
+    EXPECT_EQ(eff_handle, nullptr);
+    EXPECT_NEAR(pos_handle->get_optional().value_or(0.0), robot_state.q.at(i), k_EPS);
+    EXPECT_NEAR(vel_handle->get_optional().value_or(0.0), robot_state.dq.at(i), k_EPS);
+  }
+
+  const std::vector<std::string> stop_interface = {};
+  ASSERT_EQ(tmr_hw.prepare_command_mode_switch(cartesian_velocity_interface_names, stop_interface),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(tmr_hw.perform_command_mode_switch(cartesian_velocity_interface_names, stop_interface),
+            hardware_interface::return_type::OK);
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+  ASSERT_EQ(tmr_hw.read(time, duration), hardware_interface::return_type::OK);
+
+  const std::vector<double> expected_cartesian_velocity{0.25, -0.15, 0.0, 0.0, 0.0, 0.35};
+  setCommandValues(initialized.command_interfaces, cartesian_velocity_interface_names,
+                   expected_cartesian_velocity);
+
+  EXPECT_CALL(*tmr_mock_robot, writeOnce(expected_cartesian_velocity)).Times(1);
+  ASSERT_EQ(tmr_hw.write(time, duration), hardware_interface::return_type::OK);
+}
+
+TEST_F(
+    FrankaHardwareInterfaceTest,
+    givenConfiguredHardware_beforeFirstRead_thenCartesianPoseStateIsIdentityAndAllStatesAreFinite) {
+  static constexpr size_t kCartesianPoseSize = 16;
+  for (size_t i = 0; i < kCartesianPoseSize; ++i) {
+    const std::string interface_name = std::to_string(i) + "/cartesian_pose_state";
+    const auto handle = findStateInterface(exported_state_interfaces_, interface_name);
+    ASSERT_NE(handle, nullptr) << "Missing: " << interface_name;
+    const auto value = handle->get_optional();
+    ASSERT_TRUE(value.has_value()) << "Unreadable: " << interface_name;
+    const double expected = (i % 5 == 0) ? 1.0 : 0.0;
+    EXPECT_DOUBLE_EQ(*value, expected) << "Unexpected initial value at index " << i;
+  }
+
+  for (const auto& state : exported_state_interfaces_) {
+    const auto value = state->get_optional();
+    ASSERT_TRUE(value.has_value()) << "Unreadable state interface: " << state->get_name();
+    if (state->get_name() == "fr3/robot_state" || state->get_name() == "fr3/robot_model") {
+      continue;
+    }
+    EXPECT_TRUE(std::isfinite(*value))
+        << "Non-finite initial value on state interface: " << state->get_name();
+  }
+}
+
+TEST_F(FrankaHardwareInterfaceTest,
+       givenGpioWithStateInterfaceInURDF_whenConfigured_thenSucceedsAndExportsGpioStateInterface) {
+  auto hardware_info_with_gpio_state = default_hardware_info;
+  ASSERT_FALSE(hardware_info_with_gpio_state.gpios.empty());
+  hardware_interface::InterfaceInfo gpio_state;
+  gpio_state.name = "gpio_state";
+  gpio_state.initial_value = "0.0";
+  hardware_info_with_gpio_state.gpios.front().state_interfaces.push_back(gpio_state);
+  const std::string expected_name =
+      hardware_info_with_gpio_state.gpios.front().name + "/gpio_state";
+
+  auto standalone_mock_robot = std::make_shared<MockRobot>();
+  auto driver =
+      std::make_unique<franka_hardware::FrankaHardwareInterface>(standalone_mock_robot, robot_type);
+  auto initialized = makeInitializedSystem(std::move(driver), hardware_info_with_gpio_state);
+  ASSERT_EQ(initialized.state.id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  EXPECT_NE(findStateInterface(initialized.state_interfaces, expected_name), nullptr);
+}
+
+TEST_F(
+    FrankaHardwareInterfaceTest,
+    givenContendedCommandInterfaceHandleLock_whenWriteCalled_thenSkipsWriteOnceWithoutPartialUpdate) {
+  franka::RobotState robot_state;
+  MockModel mock_model;
+  MockModel* model_address = &mock_model;
+
+  EXPECT_CALL(*default_mock_robot, stopRobot()).Times(testing::AnyNumber());
+  EXPECT_CALL(*default_mock_robot, getModel()).WillRepeatedly(testing::Return(model_address));
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillRepeatedly(testing::Return(robot_state));
+  EXPECT_CALL(*default_mock_robot, initializeTorqueInterface());
+
+  std::vector<std::string> effort_interfaces;
+  std::vector<std::string> position_interfaces;
+  for (size_t i = 0; i < default_hardware_info.joints.size(); ++i) {
+    const std::string joint_name = k_robot_type + "_" + k_joint_name + std::to_string(i + 1);
+    effort_interfaces.push_back(joint_name + "/" + k_effort_controller);
+    position_interfaces.push_back(joint_name + "/" + k_position_controller);
+  }
+  const std::vector<std::string> empty_interfaces = {};
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(effort_interfaces,
+                                                                          empty_interfaces),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(effort_interfaces,
+                                                                          empty_interfaces),
+            hardware_interface::return_type::OK);
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+  EXPECT_CALL(*default_mock_robot, writeOnce(std::vector<double>{0, 0, 0, 0, 0, 0, 0})).Times(1);
+  ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::OK);
+  testing::Mock::VerifyAndClearExpectations(default_mock_robot.get());
+
+  const std::vector<double> commanded_torques{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0};
+  setCommandValues(exported_command_interfaces_, effort_interfaces, commanded_torques);
+
+  const std::string contended_name = effort_interfaces.at(3);
+  auto contended_it = std::find_if(
+      exported_command_interfaces_.begin(), exported_command_interfaces_.end(),
+      [&contended_name](const auto& handle) { return handle->get_name() == contended_name; });
+  ASSERT_NE(contended_it, exported_command_interfaces_.end());
+
+  {
+    std::unique_lock<std::shared_mutex> handle_lock((*contended_it)->get_mutex());
+    EXPECT_CALL(*default_mock_robot, writeOnce(testing::_)).Times(0);
+    ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+              hardware_interface::return_type::OK);
+  }
+  testing::Mock::VerifyAndClearExpectations(default_mock_robot.get());
+
+  // Once the handle lock is released, write() pulls the complete vector and calls writeOnce().
+  EXPECT_CALL(*default_mock_robot, writeOnce(commanded_torques)).Times(1);
+  ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::OK);
+  testing::Mock::VerifyAndClearExpectations(default_mock_robot.get());
+
+  // Switch to JointPosition and back to Effort (which zeros hw_effort_commands_ and seeds effort
+  // handles to 0) and verify that a contended write() does not partially overwrite
+  // hw_effort_commands_ before a subsequent mode switch seeds handles from hw_effort_commands_.
+  EXPECT_CALL(*default_mock_robot, stopRobot()).Times(testing::AnyNumber());
+  EXPECT_CALL(*default_mock_robot, initializeTorqueInterface());
+  EXPECT_CALL(*default_mock_robot, initializeJointPositionInterface()).Times(2);
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(position_interfaces,
+                                                                          effort_interfaces),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(position_interfaces,
+                                                                          effort_interfaces),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(effort_interfaces,
+                                                                          position_interfaces),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(effort_interfaces,
+                                                                          position_interfaces),
+            hardware_interface::return_type::OK);
+  EXPECT_CALL(*default_mock_robot, getModel()).WillRepeatedly(testing::Return(model_address));
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
+  ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+
+  setCommandValues(exported_command_interfaces_, effort_interfaces, commanded_torques);
+  {
+    std::unique_lock<std::shared_mutex> handle_lock((*contended_it)->get_mutex());
+    EXPECT_CALL(*default_mock_robot, writeOnce(testing::_)).Times(0);
+    ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
+              hardware_interface::return_type::OK);
+  }
+  // Switching Effort -> JointPosition leaves hw_effort_commands_ untouched and calls
+  // seedCommandInterfaces(true), writing hw_effort_commands_ back into the effort handles.
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(position_interfaces,
+                                                                          effort_interfaces),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(position_interfaces,
+                                                                          effort_interfaces),
+            hardware_interface::return_type::OK);
+  for (size_t i = 0; i < 3; ++i) {
+    const std::string& name = effort_interfaces.at(i);
+    auto it = std::find_if(exported_command_interfaces_.begin(), exported_command_interfaces_.end(),
+                           [&name](const auto& handle) { return handle->get_name() == name; });
+    ASSERT_NE(it, exported_command_interfaces_.end());
+    EXPECT_DOUBLE_EQ((*it)->get_optional().value_or(-1.0), 0.0)
+        << "hw_effort_commands_[" << i << "] was partially mutated on contended write()";
+  }
+}
+
+TEST_F(
+    FrankaHardwareInterfaceTest,
+    givenNonFiniteCommandWrittenBeforeFirstPostSwitchRead_whenSkippedWriteCalled_thenReturnsError) {
+  EXPECT_CALL(*default_mock_robot, stopRobot()).Times(testing::AnyNumber());
+  EXPECT_CALL(*default_mock_robot, initializeJointPositionInterface());
+  EXPECT_CALL(*default_mock_robot, writeOnce(testing::_)).Times(0);
+
+  std::vector<std::string> position_interfaces;
+  for (size_t i = 0; i < default_hardware_info.joints.size(); ++i) {
+    const std::string joint_name = k_robot_type + "_" + k_joint_name + std::to_string(i + 1);
+    position_interfaces.push_back(joint_name + "/" + k_position_controller);
+  }
+  const std::vector<std::string> empty_interfaces = {};
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(position_interfaces,
+                                                                          empty_interfaces),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(position_interfaces,
+                                                                          empty_interfaces),
+            hardware_interface::return_type::OK);
+
+  // Write a non-finite command into an exported handle while both stale_after_switch_ and
+  // needs_initial_command_ are true (before the first post-switch read()).
+  std::vector<double> non_finite_commands(default_hardware_info.joints.size(), 0.0);
+  non_finite_commands.at(2) = std::numeric_limits<double>::quiet_NaN();
+  setCommandValues(exported_command_interfaces_, position_interfaces, non_finite_commands);
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
   ASSERT_EQ(default_franka_hardware_interface.write(time, duration),
             hardware_interface::return_type::ERROR);
 }

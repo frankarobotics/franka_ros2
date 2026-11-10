@@ -14,13 +14,13 @@
 
 #include <fmt/core.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <exception>
 #include <mutex>
 
 #include <franka/exception.h>
 #include <franka/logging/logger.hpp>
-#include <hardware_interface/handle.hpp>
 #include <hardware_interface/hardware_info.hpp>
 #include <hardware_interface/introspection.hpp>
 #include <hardware_interface/system_interface.hpp>
@@ -56,11 +56,18 @@ auto parseVersion(const std::string& version_str) {
                          std::stoi(version_parts[2]));
 }
 
+auto makeUnlistedInterface(const std::string& prefix,
+                           const std::string& name,
+                           const std::string& initial_value = "0")
+    -> hardware_interface::InterfaceDescription {
+  hardware_interface::InterfaceInfo info{};
+  info.name = name;
+  info.initial_value = initial_value;
+  return hardware_interface::InterfaceDescription(prefix, info);
+}
+
 }  // namespace
 namespace franka_hardware {
-
-using StateInterface = hardware_interface::StateInterface;
-using CommandInterface = hardware_interface::CommandInterface;
 
 FrankaHardwareInterface::FrankaHardwareInterface(const std::shared_ptr<Robot>& robot,
                                                  const std::string& robot_type)
@@ -84,85 +91,96 @@ FrankaHardwareInterface::FrankaHardwareInterface()
   franka::logging::addLogger(std::make_shared<RosLibfrankaLogger>(logger_));
 }
 
-std::vector<StateInterface> FrankaHardwareInterface::export_state_interfaces() {
-  std::vector<StateInterface> state_interfaces;
-  for (auto i = 0U; i < info_.joints.size(); i++) {
-    state_interfaces.emplace_back(StateInterface(
-        info_.joints[i].name, hardware_interface::HW_IF_POSITION, &hw_positions_.at(i)));
-    state_interfaces.emplace_back(StateInterface(
-        info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &hw_velocities_.at(i)));
-    state_interfaces.emplace_back(
-        StateInterface(info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &hw_efforts_.at(i)));
+void FrankaHardwareInterface::buildUnlistedStateInterfaces() {
+  unlisted_state_interfaces_.clear();
+  unlisted_state_interfaces_.reserve(3 + cartesian_pose_state_handles_.size() +
+                                     elbow_state_handles_.size());
+
+  unlisted_state_interfaces_.push_back(
+      {makeUnlistedInterface(prefix_ + robot_type_, k_robot_state_interface_name),
+       &robot_state_handle_});
+  unlisted_state_interfaces_.push_back(
+      {makeUnlistedInterface(prefix_ + robot_type_, k_robot_model_interface_name),
+       &robot_model_handle_});
+
+  for (size_t i = 0; i < cartesian_pose_state_handles_.size(); ++i) {
+    // 4x4 column-major homogeneous identity matrix: 1 on diagonal indices (0, 5, 10, 15).
+    const std::string initial_value = (i % 5 == 0) ? "1" : "0";
+    unlisted_state_interfaces_.push_back(
+        {makeUnlistedInterface(prefix_ + std::to_string(i), k_HW_IF_CARTESIAN_POSE_STATE,
+                               initial_value),
+         &cartesian_pose_state_handles_.at(i)});
   }
 
-  state_interfaces.emplace_back(StateInterface(
-      prefix_ + robot_type_, k_robot_state_interface_name,
-      reinterpret_cast<double*>(  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-          &robot_state_box_ptr_)));
-  state_interfaces.emplace_back(StateInterface(
-      prefix_ + robot_type_, k_robot_model_interface_name,
-      reinterpret_cast<double*>(  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-          &hw_franka_model_ptr_)));
-
-  // cartesian pose state interface 16 element pose matrix
-  for (auto i = 0U; i < 16; i++) {
-    state_interfaces.emplace_back(StateInterface(
-        prefix_ + std::to_string(i), k_HW_IF_CARTESIAN_POSE_STATE, &cartesian_pose_state_.at(i)));
+  for (size_t i = 0; i < elbow_state_names_.size(); ++i) {
+    unlisted_state_interfaces_.push_back(
+        {makeUnlistedInterface(prefix_ + elbow_state_names_.at(i), k_HW_IF_ELBOW_STATE),
+         &elbow_state_handles_.at(i)});
   }
 
-  // elbow state interface
-  for (auto i = 0U; i < elbow_state_names_.size(); i++) {
-    state_interfaces.emplace_back(StateInterface(prefix_ + elbow_state_names_.at(i),
-                                                 k_HW_IF_ELBOW_STATE, &elbow_state_.at(i)));
-  }
-
-  state_interfaces.emplace_back(
-      StateInterface(prefix_ + robot_type_, "robot_time", &robot_time_state_));
-
-  // Force/torque sensor state interfaces (loaded from URDF sensor declarations)
-  for (const auto& sensor : info_.sensors) {
-    for (size_t i = 0; i < sensor.state_interfaces.size(); i++) {
-      state_interfaces.emplace_back(StateInterface(sensor.name, sensor.state_interfaces[i].name,
-                                                   &force_torque_sensor_state_[i]));
-    }
-  }
-
-  return state_interfaces;
+  unlisted_state_interfaces_.push_back(
+      {makeUnlistedInterface(prefix_ + robot_type_, "robot_time"), &robot_time_handle_});
 }
 
-std::vector<CommandInterface> FrankaHardwareInterface::export_command_interfaces() {
-  std::vector<CommandInterface> command_interfaces;
-  command_interfaces.reserve(info_.joints.size());
-  // Register all command interfaces defined in the URDF
-  RCLCPP_INFO(logger_, "Register joint-based command interfaces");
-  for (auto joint_index = 0U; joint_index < info_.joints.size(); joint_index++) {
-    const auto& joint = info_.joints[joint_index];
-    for (const auto& command_interface : joint.command_interfaces) {
-      command_interfaces.emplace_back(
-          CommandInterface(joint.name, command_interface.name,
-                           &command_interface_map_.at(command_interface.name)[joint_index]));
+std::vector<hardware_interface::InterfaceDescription>
+FrankaHardwareInterface::export_unlisted_state_interface_descriptions() {
+  std::vector<hardware_interface::InterfaceDescription> descriptions;
+  descriptions.reserve(unlisted_state_interfaces_.size());
+  for (const auto& entry : unlisted_state_interfaces_) {
+    descriptions.push_back(entry.description);
+  }
+  return descriptions;
+}
 
-      RCLCPP_INFO(logger_,
-                  "Registering command interface: %s for command interface %s with index %d",
-                  joint.name.c_str(), command_interface.name.c_str(), joint_index);
+CallbackReturn FrankaHardwareInterface::on_configure(
+    const rclcpp_lifecycle::State& /*previous_state*/) {
+  auto resolve_state_handle = [this](const std::string& name,
+                                     hardware_interface::StateInterface::SharedPtr& out) -> bool {
+    if (!has_state(name)) {
+      RCLCPP_FATAL(logger_, "Expected state interface '%s' was not exported.", name.c_str());
+      return false;
+    }
+    out = get_state_interface_handle(name);
+    return true;
+  };
+  auto seed_zero_if_unset = [this](const hardware_interface::StateInterface::SharedPtr& handle) {
+    double current = 0.0;
+    if (!get_state(handle, current, true) || !std::isfinite(current)) {
+      std::ignore = set_state(handle, 0.0, true);
+    }
+  };
+
+  for (auto& push : joint_state_pushes_) {
+    if (!resolve_state_handle(push.name, push.handle)) {
+      return CallbackReturn::ERROR;
+    }
+    seed_zero_if_unset(push.handle);
+  }
+
+  for (const auto& entry : unlisted_state_interfaces_) {
+    if (!resolve_state_handle(entry.description.get_name(), *entry.handle_slot)) {
+      return CallbackReturn::ERROR;
     }
   }
 
-  RCLCPP_INFO(logger_, "Register general purpose command interfaces");
-  for (const auto& gpio : info_.gpios) {
-    for (const auto& command_interface : gpio.command_interfaces) {
-      auto vector_index = std::stoul(gpio.parameters.at("index"));
-      command_interfaces.emplace_back(
-          CommandInterface(gpio.name, command_interface.name,
-                           &command_interface_map_.at(command_interface.name)[vector_index]));
-
-      RCLCPP_INFO(logger_,
-                  "Registering command interface: %s for command interface %s with index %ld",
-                  gpio.name.c_str(), command_interface.name.c_str(), vector_index);
+  for (auto& sensor_state : force_torque_sensor_states_) {
+    if (!resolve_state_handle(sensor_state.name, sensor_state.handle)) {
+      return CallbackReturn::ERROR;
     }
+    seed_zero_if_unset(sensor_state.handle);
   }
 
-  return command_interfaces;
+  for (auto& pull : command_pulls_) {
+    if (!has_command(pull.name)) {
+      RCLCPP_FATAL(logger_, "Expected command interface '%s' was not exported.", pull.name.c_str());
+      return CallbackReturn::ERROR;
+    }
+    pull.handle = get_command_interface_handle(pull.name);
+  }
+
+  std::ignore = set_state(robot_state_handle_, std::bit_cast<double>(&robot_state_box_), true);
+  std::ignore = seedCommandInterfaces(true);
+  return CallbackReturn::SUCCESS;
 }
 
 CallbackReturn FrankaHardwareInterface::on_activate(
@@ -202,7 +220,20 @@ CallbackReturn FrankaHardwareInterface::on_activate(
                  error_detail.c_str());
     return CallbackReturn::FAILURE;
   }
+  std::ignore = seedCommandInterfaces(true);
   return CallbackReturn::SUCCESS;
+}
+
+bool FrankaHardwareInterface::seedCommandInterfaces(bool wait_until_set,
+                                                    const std::vector<double>* target_filter) {
+  bool all_set = true;
+  for (const auto& pull : command_pulls_) {
+    if (target_filter != nullptr && pull.target != target_filter) {
+      continue;
+    }
+    all_set = set_command(pull.handle, (*pull.target)[pull.index], wait_until_set) && all_set;
+  }
+  return all_set;
 }
 
 FrankaHardwareInterface::~FrankaHardwareInterface() {
@@ -249,39 +280,69 @@ void FrankaHardwareInterface::initializePositionCommands(const franka::RobotStat
     return;
   }
 
+  bool seeded = true;
   switch (active_mode_) {
     case ControlInterface::JointPosition:
       std::copy(robot_state.q.begin(), robot_state.q.end(), hw_position_commands_.begin());
+      seeded = seedCommandInterfaces(false, &hw_position_commands_);
       break;
     case ControlInterface::CartesianPose:
       std::copy(robot_state.O_T_EE.begin(), robot_state.O_T_EE.end(),
                 hw_cartesian_pose_commands_.begin());
+      seeded = seedCommandInterfaces(false, &hw_cartesian_pose_commands_);
       break;
     case ControlInterface::CartesianPoseWithElbow:
       std::copy(robot_state.O_T_EE.begin(), robot_state.O_T_EE.end(),
                 hw_cartesian_pose_commands_.begin());
       std::copy(robot_state.elbow.begin(), robot_state.elbow.end(), hw_elbow_command_.begin());
+      seeded = seedCommandInterfaces(false, &hw_cartesian_pose_commands_) &&
+               seedCommandInterfaces(false, &hw_elbow_command_);
       break;
     case ControlInterface::CartesianVelocityWithElbow:
       std::copy(robot_state.elbow.begin(), robot_state.elbow.end(), hw_elbow_command_.begin());
+      seeded = seedCommandInterfaces(false, &hw_elbow_command_);
       break;
     default:
       break;
   }
 
-  needs_initial_command_ = false;
+  if (seeded) {
+    needs_initial_command_ = false;
+  }
 }
 
 void FrankaHardwareInterface::updateStateInterfaces(const franka::RobotState& robot_state) {
   // robot state topic is reliable, this set is blocking!
   robot_state_box_.set(robot_state);
-  robot_time_state_ = robot_state.time.toSec();
-  hw_positions_ = robot_state.q;
-  hw_velocities_ = robot_state.dq;
-  hw_efforts_ = robot_state.tau_J;
-  elbow_state_ = robot_state.elbow;
-  cartesian_pose_state_ = robot_state.O_T_EE;
-  force_torque_sensor_state_ = robot_state.K_F_ext_hat_K;
+
+  auto push_state = [this](const hardware_interface::StateInterface::SharedPtr& handle,
+                           double value) {
+    if (!set_state(handle, value, false)) {
+      RCLCPP_DEBUG(logger_, "read(): state interface '%s' handle lock contended",
+                   handle->get_name().c_str());
+    }
+  };
+
+  for (const auto& push : joint_state_pushes_) {
+    push_state(push.handle, (robot_state.*push.source).at(push.index));
+  }
+
+  // The pointer to hw_franka_model_ptr_ is smuggled through a StateInterface as the bit pattern of
+  // a double, decoded by franka_semantic_components (&robot_state_box_ never changes and is seeded
+  // once in on_configure()).
+  push_state(robot_model_handle_, std::bit_cast<double>(hw_franka_model_ptr_));
+
+  for (auto i = 0U; i < cartesian_pose_state_handles_.size(); i++) {
+    push_state(cartesian_pose_state_handles_.at(i), robot_state.O_T_EE.at(i));
+  }
+  for (auto i = 0U; i < elbow_state_handles_.size(); i++) {
+    push_state(elbow_state_handles_.at(i), robot_state.elbow.at(i));
+  }
+  for (const auto& sensor_state : force_torque_sensor_states_) {
+    push_state(sensor_state.handle, robot_state.K_F_ext_hat_K.at(sensor_state.index));
+  }
+
+  push_state(robot_time_handle_, robot_state.time.toSec());
 }
 
 hardware_interface::return_type FrankaHardwareInterface::read(const rclcpp::Time& /*time*/,
@@ -336,16 +397,33 @@ hardware_interface::return_type FrankaHardwareInterface::write(const rclcpp::Tim
     return hardware_interface::return_type::DEACTIVATE;
   }
 
-  if (hasInfinite(hw_position_commands_) || hasInfinite(hw_effort_commands_) ||
+  std::unique_lock<realtime_tools::prio_inherit_mutex> lock(control_mutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    for (const auto& pull : command_pulls_) {
+      double value{};
+      if (get_command(pull.handle, value, false) && !std::isfinite(value)) {
+        RCLCPP_ERROR(logger_, "Rejecting non-finite command values.");
+        return hardware_interface::return_type::ERROR;
+      }
+    }
+    RCLCPP_DEBUG(logger_, "write() skipped: a command mode switch or deactivation");
+    return hardware_interface::return_type::OK;
+  }
+
+  for (auto& pull : command_pulls_) {
+    if (!get_command(pull.handle, pull.pulled_value, false)) {
+      RCLCPP_DEBUG(logger_, "write() skipped: command interface '%s' handle lock contended",
+                   pull.name.c_str());
+      return hardware_interface::return_type::OK;
+    }
+  }
+  if (std::any_of(command_pulls_.begin(), command_pulls_.end(),
+                  [](const auto& pull) { return !std::isfinite(pull.pulled_value); }) ||
+      hasInfinite(hw_position_commands_) || hasInfinite(hw_effort_commands_) ||
       hasInfinite(hw_velocity_commands_) || hasInfinite(hw_cartesian_velocities_) ||
       hasInfinite(hw_elbow_command_) || hasInfinite(hw_cartesian_pose_commands_)) {
     RCLCPP_ERROR(logger_, "Rejecting non-finite command values.");
     return hardware_interface::return_type::ERROR;
-  }
-  std::unique_lock<realtime_tools::prio_inherit_mutex> lock(control_mutex_, std::try_to_lock);
-  if (!lock.owns_lock()) {
-    RCLCPP_DEBUG(logger_, "write() skipped: a command mode switch or deactivation");
-    return hardware_interface::return_type::OK;
   }
 
   // Skip write() until a fresh read() follows the switch.
@@ -356,6 +434,10 @@ hardware_interface::return_type FrankaHardwareInterface::write(const rclcpp::Tim
 
   if (needs_initial_command_) {
     return hardware_interface::return_type::OK;
+  }
+
+  for (const auto& pull : command_pulls_) {
+    (*pull.target)[pull.index] = pull.pulled_value;
   }
 
   try {
@@ -404,22 +486,97 @@ hardware_interface::return_type FrankaHardwareInterface::write(const rclcpp::Tim
   return hardware_interface::return_type::OK;
 }
 
+bool FrankaHardwareInterface::parseJointInterfaces() {
+  if (info_.joints.size() > kNumberOfJoints) {
+    RCLCPP_FATAL(logger_, "Got %zu joints. Expected at most %zu.", info_.joints.size(),
+                 kNumberOfJoints);
+    return false;
+  }
+
+  joint_state_pushes_.clear();
+  for (size_t joint_index = 0; joint_index < info_.joints.size(); ++joint_index) {
+    const auto& joint = info_.joints[joint_index];
+    for (const auto& state_interface : joint.state_interfaces) {
+      const std::array<double, kNumberOfJoints> franka::RobotState::*source = nullptr;
+      if (state_interface.name == hardware_interface::HW_IF_POSITION) {
+        source = &franka::RobotState::q;
+      } else if (state_interface.name == hardware_interface::HW_IF_VELOCITY) {
+        source = &franka::RobotState::dq;
+      } else if (state_interface.name == hardware_interface::HW_IF_EFFORT) {
+        source = &franka::RobotState::tau_J;
+      } else {
+        RCLCPP_FATAL(logger_, "Joint '%s' declares unsupported state interface '%s'.",
+                     joint.name.c_str(), state_interface.name.c_str());
+        return false;
+      }
+      joint_state_pushes_.push_back(
+          {joint.name + "/" + state_interface.name, nullptr, source, joint_index});
+    }
+    for (const auto& command_interface : joint.command_interfaces) {
+      auto map_it = command_interface_map_.find(command_interface.name);
+      if (map_it == command_interface_map_.end() || joint_index >= map_it->second.size()) {
+        RCLCPP_FATAL(logger_, "Joint '%s' declares unsupported command interface '%s'.",
+                     joint.name.c_str(), command_interface.name.c_str());
+        return false;
+      }
+      std::string full_name = joint.name + "/" + command_interface.name;
+      exported_command_interfaces_.insert(full_name);
+      command_pulls_.push_back({std::move(full_name), nullptr, &map_it->second, joint_index});
+    }
+  }
+  return true;
+}
+
+bool FrankaHardwareInterface::parseGpioCommandInterfaces() {
+  for (const auto& gpio : info_.gpios) {
+    for (const auto& command_interface : gpio.command_interfaces) {
+      auto map_it = command_interface_map_.find(command_interface.name);
+      if (map_it == command_interface_map_.end()) {
+        RCLCPP_FATAL(logger_, "GPIO '%s' declares unsupported command interface '%s'.",
+                     gpio.name.c_str(), command_interface.name.c_str());
+        return false;
+      }
+      size_t vector_index = 0;
+      try {
+        vector_index = std::stoul(gpio.parameters.at("index"));
+      } catch (const std::exception& ex) {
+        RCLCPP_FATAL(logger_, "GPIO '%s' has missing or invalid 'index' parameter: %s",
+                     gpio.name.c_str(), ex.what());
+        return false;
+      }
+      if (vector_index >= map_it->second.size()) {
+        RCLCPP_FATAL(
+            logger_, "GPIO '%s' index %zu is out of range for command interface '%s' (size %zu).",
+            gpio.name.c_str(), vector_index, command_interface.name.c_str(), map_it->second.size());
+        return false;
+      }
+      std::string full_name = gpio.name + "/" + command_interface.name;
+      exported_command_interfaces_.insert(full_name);
+      command_pulls_.push_back({std::move(full_name), nullptr, &map_it->second, vector_index});
+    }
+  }
+  return true;
+}
+
+bool FrankaHardwareInterface::parseSensorInterfaces() {
+  force_torque_sensor_states_.clear();
+  for (const auto& sensor : info_.sensors) {
+    if (sensor.state_interfaces.size() > kForceTorqueSensorSize) {
+      RCLCPP_FATAL(logger_, "Sensor '%s' declares %zu state interfaces (max %zu).",
+                   sensor.name.c_str(), sensor.state_interfaces.size(), kForceTorqueSensorSize);
+      return false;
+    }
+    for (size_t i = 0; i < sensor.state_interfaces.size(); i++) {
+      force_torque_sensor_states_.push_back(
+          {sensor.name + "/" + sensor.state_interfaces[i].name, nullptr, i});
+    }
+  }
+  return true;
+}
+
 CallbackReturn FrankaHardwareInterface::on_init(const hardware_interface::HardwareInfo& info) {
   if (hardware_interface::SystemInterface::on_init(info) != CallbackReturn::SUCCESS) {
     return CallbackReturn::ERROR;
-  }
-
-  // Build set of exported command interfaces for direct lookup
-  exported_command_interfaces_.clear();
-  for (const auto& joint : info.joints) {
-    for (const auto& cmd_interface : joint.command_interfaces) {
-      exported_command_interfaces_.insert(joint.name + "/" + cmd_interface.name);
-    }
-  }
-  for (const auto& gpio : info.gpios) {
-    for (const auto& cmd_interface : gpio.command_interfaces) {
-      exported_command_interfaces_.insert(gpio.name + "/" + cmd_interface.name);
-    }
   }
 
   try {
@@ -469,6 +626,13 @@ CallbackReturn FrankaHardwareInterface::on_init(const hardware_interface::Hardwa
     RCLCPP_INFO(logger_, "Parameter 'prefix' is not set. Using empty prefix.");
     prefix_ = "";
   }
+
+  command_pulls_.clear();
+  exported_command_interfaces_.clear();
+  if (!parseJointInterfaces() || !parseGpioCommandInterfaces() || !parseSensorInterfaces()) {
+    return CallbackReturn::ERROR;
+  }
+  buildUnlistedStateInterfaces();
 
   if (!robot_) {
     try {
@@ -577,6 +741,7 @@ hardware_interface::return_type FrankaHardwareInterface::perform_command_mode_sw
   }
 
   active_mode_ = desired;
+  std::ignore = seedCommandInterfaces(true);
   return hardware_interface::return_type::OK;
 }
 
