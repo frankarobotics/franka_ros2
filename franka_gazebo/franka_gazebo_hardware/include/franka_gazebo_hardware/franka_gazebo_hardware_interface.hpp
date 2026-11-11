@@ -158,8 +158,11 @@ class FrankaGazeboHardwareInterface : public gz_ros2_control::GazeboSimSystemInt
   // read from the ECM and fed to the gravity model in the same order.
   std::vector<sim::Entity> configuration_entities_;
   // Aligned with gravity_model_.effortJoints(): each entity receives the computed
-  // gravity torque on its effort command in the same order.
+  // gravity torque on its effort command in the same order when its effort
+  // command interface is currently claimed.
   std::vector<sim::Entity> effort_entities_;
+  std::vector<std::string> effort_interface_names_;
+  std::vector<bool> effort_command_active_;
   // Per-cycle buffers, sized once in initGravityModel() so write() never allocates.
   std::vector<double> joint_positions_;
   std::vector<double> gravity_torques_;

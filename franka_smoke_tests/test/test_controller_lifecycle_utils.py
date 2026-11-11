@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from franka_smoke_tests import controller_test_utils
@@ -22,26 +23,28 @@ from franka_smoke_tests.controller_test_utils import (
     controller_manager_name,
     DEFAULT_RUN_DURATION_SEC,
     ensure_controller_inactive,
+    FR3_DUO_CONTROLLERS,
     get_controller_run_duration_sec,
     get_selected_controllers,
     GRIPPER_EXAMPLE_CONTROLLER,
-    GRIPPER_POST_DEACTIVATE_SETTLE_SEC,
     is_gripper_reachable,
     LOAD_GRIPPER_ENV_VAR,
+    MOBILE_FR3_DUO_BASE_CONTROLLERS,
     MOBILE_FR3_DUO_CONTROLLERS,
+    MOBILE_FR3_DUO_GAZEBO_BASE_CONTROLLERS,
     monitor_controller_active,
     MOVE_TO_START_CONTROLLER,
     namespaced_name,
-    POST_DEACTIVATE_SETTLE_SEC,
     resolve_load_gripper,
-    run_controller_in_session,
-    run_controller_switch_sequence,
+    resolve_multi_robot_config_file,
     RUN_DURATION_ENV_VAR,
+    SINGLE_ARM_GAZEBO_CONTROLLERS,
     SINGLE_ARM_HARDWARE_CONTROLLERS,
     wait_for_controller_active,
     wait_for_process_finished,
 )
 import pytest
+import yaml
 
 CONTROLLER = 'test_controller'
 
@@ -73,7 +76,7 @@ class FakeClient:
 
 
 class FakeSessionClient:
-    """Stateful fake ControllerServiceClient for single-session switching tests."""
+    """Stateful fake ControllerServiceClient for lifecycle tests."""
 
     def __init__(self):
         self.states = {}
@@ -108,11 +111,6 @@ class FakeSessionClient:
             self.states[name] = 'inactive'
         for name in activate:
             self.states[name] = 'active'
-        return True
-
-    def unload_controller(self, name, timeout_sec=5.0):
-        self.operations.append(('unload', name))
-        self.states.pop(name, None)
         return True
 
 
@@ -252,6 +250,65 @@ def test_wait_for_process_finished_fails_on_persistent_none(clock, monkeypatch):
     )
 
 
+def test_wait_for_process_finished_always_destroys_param_client(clock, monkeypatch):
+    destroyed = []
+    monkeypatch.setattr(
+        controller_test_utils,
+        'AsyncParameterClient',
+        lambda node, name: SimpleNamespace(
+            services_are_ready=lambda: True,
+            destroy=lambda: destroyed.append(name),
+        ),
+    )
+    monkeypatch.setattr(
+        controller_test_utils,
+        'check_process_finished_parameter',
+        lambda _param_client, _node, _name: (False, False),
+    )
+
+    fake_node = SimpleNamespace()
+    client = FakeSessionClient()
+    client.states[MOVE_TO_START_CONTROLLER] = 'inactive'
+    ok, _ = wait_for_process_finished(
+        fake_node, client, MOVE_TO_START_CONTROLLER, timeout_sec=0.5
+    )
+    assert not ok
+    assert destroyed == [MOVE_TO_START_CONTROLLER]
+
+
+def test_async_parameter_client_destroy_and_discovery_spin(clock, monkeypatch):
+    created_clients = []
+    destroyed_clients = []
+    spin_calls = []
+
+    fake_node = SimpleNamespace(
+        create_client=lambda srv_type, srv_name: (
+            created_clients.append((srv_type, srv_name))
+            or SimpleNamespace(service_is_ready=lambda: len(spin_calls) > 0)
+        ),
+        destroy_client=lambda client_obj: destroyed_clients.append(client_obj),
+        get_logger=lambda: SimpleNamespace(debug=lambda _msg: None),
+    )
+    monkeypatch.setattr(
+        controller_test_utils.rclpy,
+        'spin_once',
+        lambda node, timeout_sec=None: spin_calls.append((node, timeout_sec)),
+    )
+
+    param_client = AsyncParameterClient(fake_node, '/move_to_start_example_controller')
+    assert len(created_clients) == 1
+    param_client.destroy()
+    assert len(destroyed_clients) == 1
+
+    not_ready_client = SimpleNamespace(services_are_ready=lambda: False)
+    spin_calls.clear()
+    success, value = check_process_finished_parameter(
+        not_ready_client, fake_node, '/move_to_start_example_controller'
+    )
+    assert (success, value) == (False, False)
+    assert spin_calls == [(fake_node, 0.05)]
+
+
 def test_get_controller_run_duration_sec(monkeypatch):
     monkeypatch.delenv(RUN_DURATION_ENV_VAR, raising=False)
     assert get_controller_run_duration_sec() == DEFAULT_RUN_DURATION_SEC
@@ -272,6 +329,13 @@ def test_get_controller_run_duration_sec_aligns_to_zero_velocity_period(monkeypa
     monkeypatch.delenv(RUN_DURATION_ENV_VAR, raising=False)
     assert get_controller_run_duration_sec('gravity_compensation_example_controller') == 5.0
     assert get_controller_run_duration_sec('joint_impedance_example_controller') == 5.0
+    assert get_controller_run_duration_sec('fr3_duo_joint_impedance_example_controller') == 5.0
+    assert (
+        get_controller_run_duration_sec(
+            'mobile_fr3_duo_joint_impedance_example_controller'
+        )
+        == 8.0
+    )
     assert get_controller_run_duration_sec('cartesian_impedance_example_controller') == 5.0
     assert get_controller_run_duration_sec('joint_impedance_with_ik_example_controller') == 5.0
     assert get_controller_run_duration_sec('joint_position_example_controller') == 5.0
@@ -281,6 +345,13 @@ def test_get_controller_run_duration_sec_aligns_to_zero_velocity_period(monkeypa
     monkeypatch.setenv(RUN_DURATION_ENV_VAR, '4')
     assert get_controller_run_duration_sec('cartesian_velocity_example_controller') == 4.0
     assert get_controller_run_duration_sec('joint_impedance_example_controller') == 5.0
+    assert get_controller_run_duration_sec('fr3_duo_joint_impedance_example_controller') == 5.0
+    assert (
+        get_controller_run_duration_sec(
+            'mobile_fr3_duo_joint_impedance_example_controller'
+        )
+        == 8.0
+    )
     assert get_controller_run_duration_sec('cartesian_impedance_example_controller') == 5.0
     assert get_controller_run_duration_sec('joint_impedance_with_ik_example_controller') == 5.0
     assert get_controller_run_duration_sec('joint_position_example_controller') == 5.0
@@ -362,7 +433,6 @@ def test_ensure_controller_inactive_keeps_already_loaded_controller():
         ('configure', MOVE_TO_START_CONTROLLER),
     ]
 
-    # Second call when already inactive must not reload or reconfigure.
     ok, reason = ensure_controller_inactive(client, MOVE_TO_START_CONTROLLER)
     assert ok
     assert len(client.operations) == 2
@@ -399,383 +469,69 @@ def test_ensure_controller_inactive_verifies_state_after_deactivating_active(clo
     assert reason == 'did not reach inactive state (last state: unconfigured)'
 
 
-def test_run_move_to_start_reports_unload_failure(clock, monkeypatch):
-    class FailingUnloadClient(FakeSessionClient):
-        def unload_controller(self, name, timeout_sec=5.0):
-            self.operations.append(('unload', name))
-            return False
-
-    monkeypatch.setattr(
-        controller_test_utils,
-        'AsyncParameterClient',
-        lambda node, name: SimpleNamespace(
-            services_are_ready=lambda: True,
-            destroy=lambda: None,
-        ),
-    )
-    monkeypatch.setattr(
-        controller_test_utils,
-        'check_process_finished_parameter',
-        lambda _param_client, _node, _name: (True, True),
-    )
-
-    client = FailingUnloadClient()
-    fake_node = SimpleNamespace()
-    ok, reason = controller_test_utils.run_move_to_start(
-        fake_node, client, deactivate_when_done=True
-    )
-    assert not ok
-    assert reason == f'failed to unload {MOVE_TO_START_CONTROLLER}'
-
-
-def test_run_controller_in_session_deactivates_when_state_query_returns_none(clock):
-    class TransientNoneOnCheckClient(FakeSessionClient):
-        def __init__(self):
-            super().__init__()
-            self._hide_next_list = False
-
-        def list_controllers(self, timeout_sec=5.0):
-            if self._hide_next_list:
-                self._hide_next_list = False
-                return []
-            return super().list_controllers(timeout_sec=timeout_sec)
-
-    client = TransientNoneOnCheckClient()
-    fake_node = SimpleNamespace()
-
-    orig_monitor = controller_test_utils.monitor_controller_active
-
-    def monitor_then_hide(c, name, duration_sec):
-        res = orig_monitor(c, name, duration_sec)
-        c._hide_next_list = True
-        return res
-
-    controller_test_utils.monitor_controller_active = monitor_then_hide
-    try:
-        ok, reason = run_controller_in_session(
-            fake_node,
-            client,
-            CONTROLLER,
-            duration_sec=5.0,
-            run_move_to_start_first=False,
-            unload_after=False,
-        )
-    finally:
-        controller_test_utils.monitor_controller_active = orig_monitor
-
-    assert ok
-    assert reason == 'active for 5.0s'
-    assert ('switch', (), (CONTROLLER,)) in client.operations
-    assert client.states.get(CONTROLLER) == 'inactive'
-
-
-def test_run_controller_switch_sequence_reconfigures_move_to_start_each_cycle(
-    clock, monkeypatch
-):
-    client = FakeSessionClient()
-    fake_node = SimpleNamespace()
-    destroyed_clients = []
-
-    def fake_check_process_finished(_param_client, _node, _name):
-        assert client.states.get(MOVE_TO_START_CONTROLLER) == 'active'
-        return True, True
-
-    monkeypatch.setattr(
-        controller_test_utils,
-        'AsyncParameterClient',
-        lambda node, name: SimpleNamespace(
-            services_are_ready=lambda: True,
-            destroy=lambda: destroyed_clients.append(name),
-        ),
-    )
-    monkeypatch.setattr(
-        controller_test_utils,
-        'check_process_finished_parameter',
-        fake_check_process_finished,
-    )
-
-    controllers = [
-        'gravity_compensation_example_controller',
-        'joint_position_example_controller',
-        'gripper_example_controller',
-    ]
-    ok, reason = run_controller_switch_sequence(
-        fake_node, client, controllers, duration_sec=5.0
-    )
-
-    assert ok
-    assert reason == 'ran 3 controller(s)'
-    # Each move_to_start cycle creates and destroys 1 parameter client.
-    assert len(destroyed_clients) == 3
-    # move_to_start is unloaded after each deactivation so the next cycle's
-    # configure_controller synchronously resets process_finished to False.
-    load_ops = [op for op in client.operations if op == ('load', MOVE_TO_START_CONTROLLER)]
-    configure_ops = [
-        op for op in client.operations if op == ('configure', MOVE_TO_START_CONTROLLER)
-    ]
-    unload_ops = [
-        op for op in client.operations if op == ('unload', MOVE_TO_START_CONTROLLER)
-    ]
-    assert len(load_ops) == 3
-    assert len(configure_ops) == 3
-    assert len(unload_ops) == 3
-    assert MOVE_TO_START_CONTROLLER not in client.states
-    # All controllers, including gripper_example_controller, are unloaded after deactivation.
-    assert 'gravity_compensation_example_controller' not in client.states
-    assert 'joint_position_example_controller' not in client.states
-    assert 'gripper_example_controller' not in client.states
-
-
-def test_async_parameter_client_destroy_and_discovery_spin(clock, monkeypatch):
-    created_clients = []
-    destroyed_clients = []
-    spin_calls = []
-
-    fake_node = SimpleNamespace(
-        create_client=lambda srv_type, srv_name: (
-            created_clients.append((srv_type, srv_name))
-            or SimpleNamespace(service_is_ready=lambda: len(spin_calls) > 0)
-        ),
-        destroy_client=lambda client_obj: destroyed_clients.append(client_obj),
-        get_logger=lambda: SimpleNamespace(debug=lambda _msg: None),
-    )
-    monkeypatch.setattr(
-        controller_test_utils.rclpy,
-        'spin_once',
-        lambda node, timeout_sec=None: spin_calls.append((node, timeout_sec)),
-    )
-
-    param_client = AsyncParameterClient(fake_node, '/move_to_start_example_controller')
-    assert len(created_clients) == 1
-    param_client.destroy()
-    assert len(destroyed_clients) == 1
-
-    # When service is not ready, check_process_finished_parameter spins the node once.
-    not_ready_client = SimpleNamespace(services_are_ready=lambda: False)
-    spin_calls.clear()
-    success, value = check_process_finished_parameter(
-        not_ready_client, fake_node, '/move_to_start_example_controller'
-    )
-    assert (success, value) == (False, False)
-    assert spin_calls == [(fake_node, 0.05)]
-
-
-def test_wait_for_process_finished_always_destroys_param_client(clock, monkeypatch):
-    destroyed = []
-    monkeypatch.setattr(
-        controller_test_utils,
-        'AsyncParameterClient',
-        lambda node, name: SimpleNamespace(
-            services_are_ready=lambda: True,
-            destroy=lambda: destroyed.append(name),
-        ),
-    )
-    monkeypatch.setattr(
-        controller_test_utils,
-        'check_process_finished_parameter',
-        lambda _param_client, _node, _name: (False, False),
-    )
-
-    fake_node = SimpleNamespace()
-    client = FakeSessionClient()
-    client.states[MOVE_TO_START_CONTROLLER] = 'inactive'
-    ok, _ = wait_for_process_finished(
-        fake_node, client, MOVE_TO_START_CONTROLLER, timeout_sec=0.5
-    )
-    assert not ok
-    assert destroyed == [MOVE_TO_START_CONTROLLER]
-
-
-def test_run_controller_in_session_measures_duration_after_active_and_settles(clock):
-    class DelayedActivationClient(FakeSessionClient):
-        def switch_controllers(
-            self, activate=None, deactivate=None, strict=True, timeout_sec=10.0
-        ):
-            # Simulate a 0.2s switch RPC before the controller becomes active.
-            clock.sleep(0.2)
-            return super().switch_controllers(
-                activate=activate,
-                deactivate=deactivate,
-                strict=strict,
-                timeout_sec=timeout_sec,
-            )
-
-    client = DelayedActivationClient()
-    fake_node = SimpleNamespace()
-
-    ok, reason = run_controller_in_session(
-        fake_node,
-        client,
-        'joint_impedance_example_controller',
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-        unload_after=True,
-    )
-
-    assert ok
-    assert reason == 'active for 5.0s'
-    # Total elapsed = 0.2s activate RPC + 5.0s active monitoring + 0.2s deactivate RPC + settle.
-    assert clock.now == pytest.approx(0.2 + 5.0 + 0.2 + POST_DEACTIVATE_SETTLE_SEC)
-
-
-def test_run_controller_switch_sequence_mobile_fr3_duo_without_move_to_start(clock):
-    client = FakeSessionClient()
-    fake_node = SimpleNamespace()
-
-    ok, reason = run_controller_switch_sequence(
-        fake_node,
-        client,
-        MOBILE_FR3_DUO_CONTROLLERS,
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-    )
-
-    assert ok
-    assert reason == 'ran 1 controller(s)'
-    assert ('load', MOVE_TO_START_CONTROLLER) not in client.operations
-    assert ('load', 'mobile_fr3_duo_joint_impedance_example_controller') in client.operations
-
-
-def test_run_controller_in_session_respects_unload_after(clock):
-    client = FakeSessionClient()
-    fake_node = SimpleNamespace()
-
-    ok, reason = run_controller_in_session(
-        fake_node,
-        client,
-        CONTROLLER,
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-        unload_after=False,
-    )
-    assert ok
-    assert reason == 'active for 5.0s'
-    assert client.states.get(CONTROLLER) == 'inactive'
-
-    ok, reason = run_controller_in_session(
-        fake_node,
-        client,
-        CONTROLLER,
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-        unload_after=True,
-    )
-    assert ok
-    assert CONTROLLER not in client.states
-
-    # Default unload_after=True unloads all controllers including gripper_example_controller,
-    # after waiting GRIPPER_POST_DEACTIVATE_SETTLE_SEC for the async stop service.
-    before_gripper = clock.now
-    ok, reason = run_controller_in_session(
-        fake_node,
-        client,
-        'gripper_example_controller',
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-    )
-    assert ok
-    assert 'gripper_example_controller' not in client.states
-    assert clock.now - before_gripper == pytest.approx(
-        5.0 + GRIPPER_POST_DEACTIVATE_SETTLE_SEC
-    )
-
-
-def test_run_controller_in_session_reports_failed_deactivate_and_skips_unload(clock):
-    class FailingDeactivateClient(FakeSessionClient):
-        def switch_controllers(
-            self, activate=None, deactivate=None, strict=True, timeout_sec=10.0
-        ):
-            if deactivate:
-                self.operations.append(('switch', (), tuple(deactivate)))
-                return False
-            return super().switch_controllers(
-                activate=activate,
-                deactivate=deactivate,
-                strict=strict,
-                timeout_sec=timeout_sec,
-            )
-
-    client = FailingDeactivateClient()
-    fake_node = SimpleNamespace()
-
-    ok, reason = run_controller_in_session(
-        fake_node,
-        client,
-        CONTROLLER,
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-        unload_after=True,
-    )
-
-    assert not ok
-    assert reason == f'failed to deactivate {CONTROLLER}'
-    assert client.states.get(CONTROLLER) == 'active'
-    assert ('unload', CONTROLLER) not in client.operations
-
-
-def test_run_controller_in_session_reports_non_inactive_state_after_deactivate(clock):
-    class UnconfiguredOnDeactivateClient(FakeSessionClient):
-        def switch_controllers(
-            self, activate=None, deactivate=None, strict=True, timeout_sec=10.0
-        ):
-            if deactivate:
-                self.operations.append(('switch', (), tuple(deactivate)))
-                for name in deactivate:
-                    self.states[name] = 'unconfigured'
-                return True
-            return super().switch_controllers(
-                activate=activate,
-                deactivate=deactivate,
-                strict=strict,
-                timeout_sec=timeout_sec,
-            )
-
-    client = UnconfiguredOnDeactivateClient()
-    fake_node = SimpleNamespace()
-
-    ok, reason = run_controller_in_session(
-        fake_node,
-        client,
-        CONTROLLER,
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-        unload_after=True,
-    )
-
-    assert not ok
-    assert (
-        reason
-        == f'after deactivating {CONTROLLER}, state is unconfigured (expected inactive)'
-    )
-    assert client.states.get(CONTROLLER) == 'unconfigured'
-    assert ('unload', CONTROLLER) not in client.operations
-
-
-def test_run_controller_in_session_reports_failed_unload(clock):
-    class FailingUnloadClient(FakeSessionClient):
-        def unload_controller(self, name, timeout_sec=5.0):
-            self.operations.append(('unload', name))
-            return False
-
-    client = FailingUnloadClient()
-    fake_node = SimpleNamespace()
-
-    ok, reason = run_controller_in_session(
-        fake_node,
-        client,
-        CONTROLLER,
-        duration_sec=5.0,
-        run_move_to_start_first=False,
-        unload_after=True,
-    )
-
-    assert not ok
-    assert reason == f'failed to unload {CONTROLLER}'
-    assert ('unload', CONTROLLER) in client.operations
-
-
 def test_namespaced_names():
     assert controller_manager_name() == '/controller_manager'
     assert controller_manager_name('test_namespace') == '/test_namespace/controller_manager'
     assert namespaced_name(CONTROLLER, '/test_namespace/') == f'/test_namespace/{CONTROLLER}'
     assert namespaced_name(CONTROLLER) == f'/{CONTROLLER}'
+
+
+def test_canonical_controller_lists():
+    assert SINGLE_ARM_GAZEBO_CONTROLLERS == [
+        'gravity_compensation_example_controller',
+        'joint_impedance_example_controller',
+        'cartesian_impedance_example_controller',
+        'model_example_controller',
+        'joint_position_example_controller',
+        'joint_velocity_example_controller',
+    ]
+    assert FR3_DUO_CONTROLLERS == ['fr3_duo_joint_impedance_example_controller']
+    assert MOBILE_FR3_DUO_CONTROLLERS == [
+        'mobile_fr3_duo_joint_impedance_example_controller',
+        'full_body_controller',
+    ]
+    assert MOBILE_FR3_DUO_BASE_CONTROLLERS == [
+        'joint_state_broadcaster',
+        'swerve_drive_controller',
+    ]
+    assert MOBILE_FR3_DUO_GAZEBO_BASE_CONTROLLERS == [
+        'joint_state_broadcaster',
+        'spine_joint_trajectory_controller',
+        'swerve_ik_controller',
+        'swerve_drive_controller',
+    ]
+
+
+def test_resolve_multi_robot_config_file_overrides_robot_ips(tmp_path):
+    source_yaml = tmp_path / 'test_fr3_duo.config.yaml'
+    source_yaml.write_text(
+        'FR3_DUO:\n'
+        '  robot_types: "[\'fr3v2\', \'fr3v2\']"\n'
+        '  robot_ips: "[\'\', \'\']"\n'
+        '  namespace: "duo"\n',
+        encoding='utf-8',
+    )
+
+    unchanged_path, unchanged_cfg = resolve_multi_robot_config_file(source_yaml, '')
+    assert unchanged_path == str(source_yaml)
+    assert unchanged_cfg['robot_ips'] == "['', '']"
+    assert unchanged_cfg['namespace'] == 'duo'
+
+    override_path, override_cfg = resolve_multi_robot_config_file(
+        source_yaml, "['172.16.0.5', '172.16.0.6']"
+    )
+    try:
+        assert override_path != str(source_yaml)
+        assert override_cfg['robot_ips'] == "['172.16.0.5', '172.16.0.6']"
+        loaded = yaml.safe_load(Path(override_path).read_text(encoding='utf-8'))
+        assert loaded['FR3_DUO']['robot_ips'] == "['172.16.0.5', '172.16.0.6']"
+    finally:
+        Path(override_path).unlink(missing_ok=True)
+
+    csv_path, csv_cfg = resolve_multi_robot_config_file(
+        source_yaml, '172.16.0.5,172.16.0.6'
+    )
+    try:
+        assert csv_cfg['robot_ips'] == "['172.16.0.5', '172.16.0.6']"
+    finally:
+        Path(csv_path).unlink(missing_ok=True)

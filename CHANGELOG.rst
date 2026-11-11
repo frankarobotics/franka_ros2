@@ -21,6 +21,10 @@ Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazz
 * build: fix mobile_fr3_duo_trajectory_controller deps.
 * fix: ``gripper_example_controller`` stops submitting new goals and no longer throws ``std::future_error`` or blocks when deactivated.
 * fix: ``move_group.launch.py`` declares all its launch arguments, so it lists them in ``--show-args`` and runs standalone with only ``robot_ip``.
+* feat: add single-session ``franka_smoke_tests`` for FR3, FR3 Duo, and Mobile FR3 Duo in Gazebo and hardware, register ``full_body_controller`` in ``franka_bringup/config/controllers.yaml`` (with ``mobile_fr3_duo_trajectory_controller`` runtime dependency), and register ``move_to_start_example_controller`` in ``franka_gazebo_controllers.yaml``.
+* fix: gate Gazebo gravity torque on active effort command interfaces (and zero inactive effort commands before gravity computation) in ``FrankaGazeboHardwareInterface``.
+* fix: zero and release loaned base velocity interfaces on ``on_activate``/``on_deactivate`` in ``MobileFr3DuoJointImpedanceExampleController`` and ``MobileFR3DuoTrajectoryController``.
+* fix: default ``CMAKE_BUILD_TYPE`` to ``Release`` when unset across ``franka_ros2`` C++ packages and in ``Jenkinsfile``.
 
 v3.6.1 (2026-10-27)
 -------------------

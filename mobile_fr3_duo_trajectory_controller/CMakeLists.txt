@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 project(mobile_fr3_duo_trajectory_controller)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    message(STATUS "Setting build type to 'Release' as none was specified.")
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
+endif()
+
 if(NOT CMAKE_CXX_STANDARD)
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,12 +13,6 @@ endif()
 
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_compile_options(-Wall -Wextra -Wpedantic)
-endif()
-
-set(DEFAULT_BUILD_TYPE "Release")
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    message(STATUS "Setting build type to '${DEFAULT_BUILD_TYPE}' as none was specified.")
-    set(CMAKE_BUILD_TYPE "${DEFAULT_BUILD_TYPE}" CACHE STRING "Build type" FORCE)
 endif()
 
 find_package(control_msgs REQUIRED)
@@ -115,6 +114,10 @@ set(CPP_DIRECTORIES src include)
 
         target_include_directories(${PROJECT_NAME}_test PRIVATE
                 include
+        )
+
+        ament_target_dependencies(${PROJECT_NAME}_test
+                ros2_control_test_assets
         )
 endif()
 

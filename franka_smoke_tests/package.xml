@@ -12,17 +12,22 @@
 
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>control_msgs</exec_depend>
   <exec_depend>franka_bringup</exec_depend>
   <exec_depend>franka_example_controllers</exec_depend>
   <exec_depend>franka_fr3_moveit_config</exec_depend>
   <exec_depend>franka_gripper</exec_depend>
+  <exec_depend>franka_mobile</exec_depend>
   <exec_depend>franka_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>mobile_fr3_duo_trajectory_controller</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
 
   <test_depend>action_msgs</test_depend>
   <test_depend>ament_cmake_copyright</test_depend>
@@ -34,19 +39,25 @@
   <test_depend>ament_cmake_xmllint</test_depend>
   <test_depend>ament_index_python</test_depend>
   <test_depend>ament_lint_auto</test_depend>
+  <test_depend>builtin_interfaces</test_depend>
+  <test_depend>control_msgs</test_depend>
   <test_depend>franka_bringup</test_depend>
   <test_depend>franka_example_controllers</test_depend>
   <test_depend>franka_fr3_moveit_config</test_depend>
+  <test_depend>franka_gazebo_bringup</test_depend>
   <test_depend>franka_gripper</test_depend>
+  <test_depend>franka_mobile</test_depend>
   <test_depend>franka_msgs</test_depend>
   <test_depend>launch</test_depend>
   <test_depend>launch_ros</test_depend>
   <test_depend>launch_testing</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>mobile_fr3_duo_trajectory_controller</test_depend>
   <test_depend>python3-yaml</test_depend>
   <test_depend>rcl_interfaces</test_depend>
   <test_depend>rclpy</test_depend>
   <test_depend>sensor_msgs</test_depend>
+  <test_depend>trajectory_msgs</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
