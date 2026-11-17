@@ -150,6 +150,19 @@ if(BUILD_TESTING)
         ros2_control_test_assets
     )
 
+    ament_add_gmock(${PROJECT_NAME}_gripper_test test/test_gripper_example_controller.cpp)
+    target_include_directories(${PROJECT_NAME}_gripper_test PRIVATE include)
+    target_link_libraries(${PROJECT_NAME}_gripper_test ${PROJECT_NAME})
+    ament_target_dependencies(${PROJECT_NAME}_gripper_test
+        controller_manager
+        franka_msgs
+        rclcpp
+        rclcpp_action
+        rclcpp_lifecycle
+        ros2_control_test_assets
+        std_srvs
+    )
+
     ament_add_gmock(${PROJECT_NAME}_load_all_test
         test/test_load_all_example_controllers.cpp)
     target_include_directories(${PROJECT_NAME}_load_all_test PRIVATE include)

@@ -5,30 +5,6 @@
 @Library('moctrl-pipeline-lib@main') _moctrlLib
 import de.franka.jenkins.FePipelineOptionDefaults
 
-// Runs one hardware test suite ('generic' or 'example') on the robot, with a
-// single retry: if the suite fails, the robot is rebooted and the suite runs
-// once more. Returns the suite's final exit code (0 = passed).
-// Requires FRANKA_USER/FRANKA_PASSWORD & ROBOT_IP in the environment.
-def runHardwareSuiteWithRetry(String suite) {
-  def exitCode = sh(returnStatus: true, script: """
-    . install/setup.sh
-    ./src/franka_ros2/scripts/run_hardware_tests.sh \${ROBOT_IP} \${FRANKA_USER}:\${FRANKA_PASSWORD} test_hardware_${suite}
-  """)
-  if (exitCode != 0) {
-    echo "WARNING: The ${suite} hardware tests failed (known to be flaky), so reboot the robot and try it again..."
-    moctrlRobotReboot(env.ROBOT_IP, true)
-    sshagent(['robot_ssh']) { moctrlEnsureRobotReadyForTesting(env.ROBOT_IP) }
-    exitCode = sh(returnStatus: true, script: """
-      . install/setup.sh
-      ./src/franka_ros2/scripts/run_hardware_tests.sh \${ROBOT_IP} \${FRANKA_USER}:\${FRANKA_PASSWORD} test_hardware_${suite}
-    """)
-  }
-  if (exitCode != 0) {
-    echo "WARNING: ${suite} hardware tests failed finally."
-  }
-  return exitCode
-}
-
 pipeline {
 
   agent {
@@ -37,7 +13,8 @@ pipeline {
       //       Core 0 is reserved for the NIC IRQs (motivated by improving network latency for real-time
       //       communication). Further measures (i.a. kernel command line options) keep cores 1-3 as
       //       disturbance-free as possible for the real-time threads; the docker containers are confined
-      //       to cores 1-5 via cpuset (see franka_bringup/config/controllers.yaml for the core layout).
+      //       to cores 1-5 via cpuset (see franka_ros2/.ci/controllers.ci.yaml and
+      //       franka_smoke_tests/scripts/run_hardware_tests.sh for the core layout).
       //       Since the described settings are quite specific, we use a dedicated label for agents which have them.
       label 'robot-rt-test-agent_franka-ros2-spec'
     }
@@ -57,19 +34,19 @@ pipeline {
            description: 'SSH URL to clone franka_description.')
 
     string(name: 'frankaDescriptionBranch',
-           defaultValue: 'main',
+           defaultValue: '2.9.0',
            description: 'Branch or tag to checkout for franka_description.')
+
+    string(name: 'rcuArtifactName',
+           defaultValue: 'main',
+           description: 'RCU branch or version to deploy to the robot before hardware smoke tests (defaults to main).')
 
     booleanParam(name: 'executeHardwareTestsOnRobot',
            defaultValue: true,
            description: "Run the franka_ros2 tests on the real hardware")
 
-    booleanParam(name: 'failHardwareTestsEarly',
-           defaultValue: true,
-           description: "Hardware tests are separated into two suites (generic and example), if the first suite (generic) already failed, the second suite (example) is not executed and the build is marked as failed.")
-
     booleanParam(name: 'executeGazeboTests',
-           defaultValue: false,
+           defaultValue: true,
            description: "Run Gazebo simulation tests (headless, no GPU required)")
 
     string(name: "robot",
@@ -159,7 +136,7 @@ pipeline {
                 cd libfranka 
                 git fetch --all --tags
                 git checkout ${params.libfrankaBranch}
-                git pull
+                git symbolic-ref -q HEAD >/dev/null && git pull || true
                 cd ..
               else
                 git clone --branch ${params.libfrankaBranch} ${params.libfrankaRepoUrl}
@@ -173,7 +150,7 @@ pipeline {
                 cd franka_description
                 git fetch --all --tags
                 git checkout ${params.frankaDescriptionBranch}
-                git pull
+                git symbolic-ref -q HEAD >/dev/null && git pull || true
                 cd ..
               else
                 git clone --depth 1 --branch ${params.frankaDescriptionBranch} ${params.frankaDescriptionRepoUrl}
@@ -251,15 +228,49 @@ pipeline {
         }
       }
     }
+
+    // Gazebo simulation tests (headless, blocking gate)
+    stage('Gazebo Tests') {
+      when { expression { params.executeGazeboTests != false } }
+      options { skipDefaultCheckout true }
+      agent {
+        dockerfile {
+          dir 'src'
+          reuseNode true
+        }
+      }
+      steps {
+        sh '''
+          . install/setup.sh
+          # gz-transport multicast discovery is unreliable inside containers;
+          # force discovery over loopback so the spawner/bridge find the sim.
+          export GZ_IP=127.0.0.1
+          colcon test \
+            --base-paths src \
+            --packages-select franka_gazebo_bringup \
+            --event-handlers console_direct+ \
+            --ctest-args --tests-regex test_gazebo \
+            --return-code-on-test-failure
+          colcon test-result --verbose
+        '''
+      }
+      post {
+        always {
+          // Do not allow empty results: if the stage ran but produced no XML
+          // (e.g. the sim never launched), surface it rather than passing green.
+          junit allowEmptyResults: false, testResults: 'build/franka_gazebo_bringup/**/test_results/**/*.xml'
+        }
+      }
+    }
+
     stage("Hardware Test"){
-      when { expression { params.executeHardwareTestsOnRobot } }
+      when { expression { params.executeHardwareTestsOnRobot != false } }
       options { skipDefaultCheckout true }
       agent { 
         dockerfile {
           dir 'src'
           reuseNode true
           args '--network host ' +
-               '--cap-add=sys_nice ' +
                '--cap-add=SYS_NICE ' +
                '--cap-add=SYS_RESOURCE ' +
                '--cap-add=IPC_LOCK ' +
@@ -271,40 +282,66 @@ pipeline {
       }
       environment {
         FRANKA_HW_TEST_CONTROLLER_RUN_SEC = '5'
-        // Retries of a failed hardware test case (ctest --repeat until-pass).
-        FRANKA_HW_TEST_RETRY_COUNT = '2'
       }
 
       steps {
         script {
           moctrlCheckAndInitAgentCapabilities('robot-known-hosts' /* knownHostsFileId */, true /* checkRealTimeCapabilities */)
 
+          sh 'find . -maxdepth 1 -name "*.ipk" -type f -print -delete'
+
+          def jenkinsFolderId = "robot-control-fp3-fr3"
+          def packageName = "opkg-mc7-5x"
+
+          def requestedRcuBranch = (params.rcuArtifactName ?: 'main').trim()
+          if (requestedRcuBranch != 'main') {
+            moctrlDownloadArtifacts(packageName, jenkinsFolderId, "rcu_project", [
+                [name: requestedRcuBranch.replace("/", " :: "), failIfNotFound: true]
+            ])
+          } else {
+            moctrlDownloadArtifacts(packageName, jenkinsFolderId, "rcu_project", [
+                [name: "${env.BRANCH_NAME}".replace("/", " :: "), failIfNotFound: false],
+                [name: "main", failIfNotFound: true]
+            ])
+          }
+
           sshagent(['robot_ssh']){
-            echo "Checking connectivity to Master Controller..."
-            moctrlEnsureRobotReadyForTesting(env.ROBOT_IP)
+            echo "Checking connectivity to Master Controller and deploying RCU..."
+            moctrlEnsureRobotReadyForTesting(env.ROBOT_IP, [checkRtCommunication: true])
+
+            def rbkBinFiles = sh(script: 'find . -maxdepth 1 -name "rbk-bin*.ipk" -type f', returnStdout: true).trim()
+            def paramFiles = sh(script: 'find . -maxdepth 1 -name "robot-control-parameters*.ipk" -type f', returnStdout: true).trim()
+            if (rbkBinFiles.isEmpty() || paramFiles.isEmpty()) {
+              error("Missing RCU .ipk artifacts to deploy (rbk-bin: '${rbkBinFiles}', robot-control-parameters: '${paramFiles}').")
+            }
+            def ipkFiles = "${rbkBinFiles}\n${paramFiles}"
+            echo "Found IPK files: ${ipkFiles}"
+            moctrlDeploy(env.ROBOT_IP, ipkFiles.split('\n').collect())
+            moctrlEnsureRobotReadyForTesting(env.ROBOT_IP, [checkRtCommunication: true])
+            sh '''
+              mkdir -p build/franka_smoke_tests
+              {
+                echo "=== Deployed RCU Artifact Metadata ==="
+                for ipk in rbk-bin*.ipk robot-control-parameters*.ipk; do
+                  if [ -f "$ipk" ]; then
+                    echo "--- $ipk ---"
+                    sha256sum "$ipk"
+                    dpkg-deb -f "$ipk" || true
+                  fi
+                done
+              } | tee build/franka_smoke_tests/deployed_rcu_version.txt
+              find . -maxdepth 1 -name "*.ipk" -type f -delete
+            '''
           }
 
           withCredentials([usernamePassword(credentialsId: 'robot_username_password', usernameVariable: 'FRANKA_USER', passwordVariable: 'FRANKA_PASSWORD')])
           {
-            // We start the test with a freshly booted robot.
-            // The example and generic suites run as separate script invocations, since the generic cases
-            // (franka.launch.py-based) showed a higher tendency to fail than the example cases.
-            // If a suite failed, each suite gets a single retry on a rebooted robot (see runHardwareSuiteWithRetry).
-            // If the generic suite fails finally,
-            //  - the hardware test is aborted if parameter 'failHardwareTestsEarly' is set to true.
-            //  - else we just continue with the example test suite.
-            moctrlRobotReboot(env.ROBOT_IP, true)
-            sshagent(['robot_ssh']) { moctrlEnsureRobotReadyForTesting(env.ROBOT_IP) }
-
-            def exitCodeGenericTests = runHardwareSuiteWithRetry('generic')
-            if (exitCodeGenericTests != 0 && params.failHardwareTestsEarly) {
-              error("Hardware tests failed (generic suite exit: ${exitCodeGenericTests}). Aborting the build due to 'failHardwareTestsEarly' parameter.")
-            }
-
-            def exitCodeExampleTests = runHardwareSuiteWithRetry('example')
-            if (exitCodeExampleTests != 0 || exitCodeGenericTests != 0) {
-              error("Hardware tests failed (example suite exit: ${exitCodeExampleTests}, generic suite exit: ${exitCodeGenericTests}).")
-            }
+            // Start the single-session hardware test suite on the freshly deployed RCU;
+            // any failure fails the stage and build directly without retry masking.
+            sh '''
+              . install/setup.sh
+              ./src/franka_smoke_tests/scripts/run_hardware_tests.sh "${ROBOT_IP}"
+            '''
           }
         }
       }
@@ -319,47 +356,12 @@ pipeline {
               sleep 2 // If the the run_hardware_tests.sh script has been terminated in the middle of teardown, it
                       // might cause issues to try (forcefully) to release the control token immediately.
               moctrlRobotForceControlTokenRelease(env.ROBOT_IP, true /* bestEffort */)
+              // Note: The cleanup implicitly reboots the robot (which is not awaited).
+              moctrlCleanupOverlays(env.ROBOT_IP, true /* bestEffort */, false /* awaitRobotOperational */)
             }
           }
-        }
-      }
-    }
-
-    // Gazebo simulation tests (non-blocking, separate from unit tests)
-    stage('Gazebo Tests') {
-      when { expression { params.executeGazeboTests ?: false } }
-      options { skipDefaultCheckout true }
-      agent {
-        dockerfile {
-          dir 'src'
-          reuseNode true
-        }
-      }
-      steps {
-        // Keep the overall build green (Gazebo tests are advisory) but mark the
-        // stage UNSTABLE on failure instead of hiding it behind `|| true`, so a
-        // crash, missing dependency, or CTest startup failure is visible.
-        catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
-          sh '''
-            . install/setup.sh
-            # gz-transport multicast discovery is unreliable inside containers;
-            # force discovery over loopback so the spawner/bridge find the sim.
-            export GZ_IP=127.0.0.1
-            colcon test \
-              --base-paths src \
-              --packages-select franka_gazebo_bringup \
-              --event-handlers console_direct+ \
-              --ctest-args --tests-regex test_gazebo \
-              --return-code-on-test-failure
-            colcon test-result --verbose
-          '''
-        }
-      }
-      post {
-        always {
-          // Do not allow empty results: if the stage ran but produced no XML
-          // (e.g. the sim never launched), surface it rather than passing green.
-          junit allowEmptyResults: false, testResults: 'build/franka_gazebo_bringup/**/test_results/**/*.xml'
+          archiveArtifacts artifacts: 'build/franka_smoke_tests/deployed_rcu_version.txt', allowEmptyArchive: true
+          junit allowEmptyResults: false, testResults: 'build/franka_smoke_tests/**/test_results/**/*test_hardware*.xml'
         }
       }
     }

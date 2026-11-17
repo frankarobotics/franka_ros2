@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <memory>
 #include <string>
 
 #include <controller_interface/controller_interface.hpp>
@@ -81,6 +83,8 @@ class GripperExampleController : public controller_interface::ControllerInterfac
                                            const rclcpp::Duration& period) override;
 
  private:
+  enum class OrderedState { kOpen, kClosed };
+
   // Close Gripper if Open, Open Gripper if Closed
   void toggleGripperState();
   // Issues the Move Goal to open the Gripper
@@ -105,6 +109,8 @@ class GripperExampleController : public controller_interface::ControllerInterfac
   rclcpp_action::Client<franka_msgs::action::Move>::SendGoalOptions move_goal_options_;
   rclcpp_action::Client<franka_msgs::action::Grasp>::SendGoalOptions grasp_goal_options_;
 
+  OrderedState ordered_gripper_state_{OrderedState::kClosed};
+  std::shared_ptr<std::atomic<bool>> active_{std::make_shared<std::atomic<bool>>(false)};
   std::string robot_type_;
   std::string arm_prefix_;
   std::string namespace_;

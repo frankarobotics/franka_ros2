@@ -18,8 +18,7 @@ if [ -z "$CREDENTIALS" ]; then
     exit 1
 fi
 # Optional ctest --tests-regex selecting the hardware test cases to run; the
-# default runs the complete hardware suite. The pipeline runs the example and
-# generic suites as separate invocations (with a robot reboot in between).
+# default runs the complete hardware suite.
 TEST_REGEX="${3:-test_hardware}"
 TOKEN=""
 
@@ -86,8 +85,8 @@ if [ -n "$ZONES" ]; then
 fi
 
 # Retries of a failed test case, passed to ctest as --repeat until-pass:N+1
-# (see the colcon call below).
-RETRY_COUNT="${FRANKA_HW_TEST_RETRY_COUNT:-2}"
+# when > 0 (defaults to 0 so failures are not masked by retries).
+RETRY_COUNT="${FRANKA_HW_TEST_RETRY_COUNT:-0}"
 if ! [[ "$RETRY_COUNT" =~ ^[0-9]+$ ]]; then
     echo "ERROR: FRANKA_HW_TEST_RETRY_COUNT must be a non-negative integer," \
          "got '$RETRY_COUNT'." >&2
@@ -217,34 +216,58 @@ sleep 5
 echo "Running franka_ros2 hardware tests..."
 
 # How long each example controller has to stay active, read by
-# franka_bringup.testing.controller_test_utils.
+# franka_smoke_tests.controller_test_utils.
+# Optional manual overrides read by franka_smoke_tests:
+#   FRANKA_HW_TEST_ROBOT_TYPE    robot_type launch arg override (default from test_0.config.yaml)
+#   FRANKA_HW_TEST_LOAD_GRIPPER  true, false, or auto (default: load_gripper from the test config
+#                                YAML; probes TCP port 1338 only when set to auto)
+#   FRANKA_HW_TEST_CASES         comma-separated subset of single-arm controllers to run
 export FRANKA_HW_TEST_CONTROLLER_RUN_SEC="${FRANKA_HW_TEST_CONTROLLER_RUN_SEC:-5}"
 echo "Example controller run duration: ${FRANKA_HW_TEST_CONTROLLER_RUN_SEC}s" \
      "(FRANKA_HW_TEST_CONTROLLER_RUN_SEC)"
 
-# --repeat until-pass retries a failed test case immediately, FRANKA_HW_TEST_RETRY_COUNT
-# times. Every hardware test case is its own ctest test whose launch starts from a fresh
-# robot connection; example-suite cases include their preceding move_to_start run, so the
-# retry re-establishes the start pose first (see franka_bringup/CMakeLists.txt).
 echo "Retries per failed test case: $RETRY_COUNT (FRANKA_HW_TEST_RETRY_COUNT)"
 echo "Test case selection: $TEST_REGEX (ctest --tests-regex)"
 
-rm -f reports/*.xml
+CTEST_ARGS=(--tests-regex "$TEST_REGEX" --no-tests=error)
+if [ "$RETRY_COUNT" -gt 0 ]; then
+    CTEST_ARGS+=(--repeat "until-pass:$((RETRY_COUNT + 1))")
+fi
+
+HW_RESULT_DIR="build/franka_smoke_tests/test_results/franka_smoke_tests"
+rm -rf "${HW_RESULT_DIR}"/*test_hardware*
+
 "${TASKSET[@]}" colcon test \
     --base-paths src \
-    --packages-select franka_bringup \
+    --packages-select franka_smoke_tests \
     --event-handlers console_direct+ \
     --return-code-on-test-failure \
-    --ctest-args --tests-regex "$TEST_REGEX" --no-tests=error \
-        --repeat "until-pass:$((RETRY_COUNT + 1))"
-TEST_EXIT_CODE=$?
-colcon test-result --verbose --test-result-base build/franka_bringup
+    --ctest-args "${CTEST_ARGS[@]}"
+COLCON_EXIT=$?
+colcon test-result --test-result-base build/franka_smoke_tests --verbose
+RESULT_EXIT=$?
+
+MISSING_XML=0
+if [ "$TEST_REGEX" = "test_hardware" ]; then
+    EXPECTED_XML_FILES=(
+        "${HW_RESULT_DIR}/test_test_hardware_controllers.py.xunit.xml"
+    )
+    for xml_file in "${EXPECTED_XML_FILES[@]}"; do
+        if [ ! -s "$xml_file" ]; then
+            echo "ERROR: Expected hardware test result XML missing or empty: $xml_file" >&2
+            MISSING_XML=1
+        fi
+    done
+elif ! compgen -G "${HW_RESULT_DIR}/*test_hardware*.xml" > /dev/null; then
+    echo "ERROR: No hardware test result XML produced under ${HW_RESULT_DIR} for regex '$TEST_REGEX'." >&2
+    MISSING_XML=1
+fi
 
 # ---------------------------------------------------------------------------
 # Teardown (FCI deactivate, joint lock, token release) runs via the EXIT trap
 # registered above — on normal completion as well as on early exits and aborts.
 # ---------------------------------------------------------------------------
 
-if [ $TEST_EXIT_CODE -ne 0 ]; then
+if [ $COLCON_EXIT -ne 0 ] || [ $RESULT_EXIT -ne 0 ] || [ $MISSING_XML -ne 0 ]; then
     exit 1
 fi

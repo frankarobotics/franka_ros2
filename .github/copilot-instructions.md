@@ -64,7 +64,7 @@ colcon test-result --verbose
 
 - Working directory for colcon commands is `/ros2_ws` (one level above `src/`)
 - Always source `install/setup.sh` before running tests
-- Hardware tests require a real robot and run separately via `franka_ros2/scripts/run_hardware_tests.sh <robot_ip>`
+- Hardware tests require a real robot and run separately via `franka_smoke_tests/scripts/run_hardware_tests.sh <robot_ip>`
 
 ## C++ Conventions
 
