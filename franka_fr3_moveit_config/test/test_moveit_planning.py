@@ -13,12 +13,12 @@
 #  limitations under the License.
 
 """
-MoveIt planning tests over robot_type (fr3, fr3v2).
+MoveIt planning tests over robot_type (fer, fp3, fr3, fr3v2, fr3v2_1).
 
 End-to-end proof that move_group.launch.py honors the robot_type launch argument:
 the MoveIt model, the planning group and the kinematics config must resolve to the
 requested type, so that a joint goal for the matching <type>_arm group plans. The
-fr3 case additionally guards the default path the rewrite touched. Both move_groups
+fr3 case additionally guards the default path the rewrite touched. All move_groups
 launch namespaced in one description; each case talks to its own action server.
 """
 
@@ -174,6 +174,24 @@ class MoveItPlanningTestCase:
         return None
 
 
+class TestMoveItPlanningFer(MoveItPlanningTestCase, unittest.TestCase):
+    """Verify MoveIt plans a joint goal for the FER arm."""
+
+    ROBOT_TYPE = 'fer'
+    GROUP_NAME = 'fer_arm'
+    JOINT_NAMES = [f'fer_joint{joint_index}' for joint_index in range(1, 8)]
+    MOVE_GROUP_ACTION_NAMES = ('/fer/move_group', '/fer/move_action')
+
+
+class TestMoveItPlanningFp3(MoveItPlanningTestCase, unittest.TestCase):
+    """Verify MoveIt plans a joint goal for the FP3 arm."""
+
+    ROBOT_TYPE = 'fp3'
+    GROUP_NAME = 'fp3_arm'
+    JOINT_NAMES = [f'fp3_joint{joint_index}' for joint_index in range(1, 8)]
+    MOVE_GROUP_ACTION_NAMES = ('/fp3/move_group', '/fp3/move_action')
+
+
 class TestMoveItPlanningFr3(MoveItPlanningTestCase, unittest.TestCase):
     """Verify MoveIt plans a joint goal for the default FR3 arm."""
 
@@ -190,6 +208,15 @@ class TestMoveItPlanningFr3v2(MoveItPlanningTestCase, unittest.TestCase):
     GROUP_NAME = 'fr3v2_arm'
     JOINT_NAMES = [f'fr3v2_joint{joint_index}' for joint_index in range(1, 8)]
     MOVE_GROUP_ACTION_NAMES = ('/fr3v2/move_group', '/fr3v2/move_action')
+
+
+class TestMoveItPlanningFr3v21(MoveItPlanningTestCase, unittest.TestCase):
+    """Verify MoveIt plans a joint goal for the FR3v2.1 arm."""
+
+    ROBOT_TYPE = 'fr3v2_1'
+    GROUP_NAME = 'fr3v2_1_arm'
+    JOINT_NAMES = [f'fr3v2_1_joint{joint_index}' for joint_index in range(1, 8)]
+    MOVE_GROUP_ACTION_NAMES = ('/fr3v2_1/move_group', '/fr3v2_1/move_action')
 
 
 def move_group_launch(robot_type, namespace):
@@ -222,8 +249,11 @@ def generate_test_description():
     return (
         LaunchDescription(
             [
+                move_group_launch('fer', 'fer'),
+                move_group_launch('fp3', 'fp3'),
                 move_group_launch('fr3', ''),
                 move_group_launch('fr3v2', 'fr3v2'),
+                move_group_launch('fr3v2_1', 'fr3v2_1'),
                 launch_testing.actions.ReadyToTest(),
             ]
         ),

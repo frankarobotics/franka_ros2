@@ -78,6 +78,47 @@ Launch arguments
       - ``False``
       - Database flag.
 
+``move_group.launch.py``
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Starts only the ``move_group`` node; use it when the robot and controllers are already running.
+
+.. list-table::
+    :header-rows: 1
+
+    * - Name
+      - Type
+      - Default
+      - Description
+    * - ``robot_ip``
+      - string
+      - required
+      - Hostname or IP address of the robot.
+    * - ``robot_type``
+      - string
+      - ``fr3``
+      - ID of the type of arm used. Supported values: ``fer``, ``fp3``, ``fr3``, ``fr3v2``, ``fr3v2_1``.
+    * - ``arm_prefix``
+      - string
+      - ``''``
+      - Prefix for the arm joint and link names.
+    * - ``namespace``
+      - string
+      - ``''``
+      - Namespace for the robot.
+    * - ``load_gripper``
+      - bool
+      - ``true``
+      - Whether to load the gripper or not (true or false).
+    * - ``use_fake_hardware``
+      - bool
+      - ``false``
+      - Use fake hardware.
+    * - ``fake_sensor_commands``
+      - bool
+      - ``false``
+      - Fake sensor commands. Only valid when ``use_fake_hardware`` is ``true``.
+
 Configuration Files
 -------------------
 
