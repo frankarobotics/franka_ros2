@@ -173,7 +173,12 @@ CallbackReturn MobileFr3DuoJointImpedanceExampleController::on_activate(
   dq_filtered_.resize(2, Vector7d::Zero());
   initial_q_.resize(2, Vector7d::Zero());
 
-  franka_cartesian_velocity_->assign_loaned_command_interfaces(command_interfaces_);
+  franka_cartesian_velocity_->release_interfaces();
+  if (!franka_cartesian_velocity_->assign_loaned_command_interfaces(command_interfaces_)) {
+    RCLCPP_ERROR(get_node()->get_logger(),
+                 "Failed to assign loaned command interfaces to FrankaCartesianVelocityInterface.");
+    return CallbackReturn::FAILURE;
+  }
 
   updateJointStates();
   initial_q_ = q_;
@@ -182,6 +187,7 @@ CallbackReturn MobileFr3DuoJointImpedanceExampleController::on_activate(
   if (get_node()->count_publishers(kCollisionTopic) == 0) {
     RCLCPP_ERROR(get_node()->get_logger(), "Self Collision Node not detected on %s",
                  kCollisionTopic);
+    franka_cartesian_velocity_->release_interfaces();
     return CallbackReturn::FAILURE;
   }
   last_collision_msg_time_ns_.store(this->get_node()->now().nanoseconds());
@@ -192,6 +198,12 @@ CallbackReturn MobileFr3DuoJointImpedanceExampleController::on_activate(
 
 CallbackReturn MobileFr3DuoJointImpedanceExampleController::on_deactivate(
     const rclcpp_lifecycle::State&) {
+  if (franka_cartesian_velocity_) {
+    if (!franka_cartesian_velocity_->setCommand(Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero())) {
+      RCLCPP_WARN(get_node()->get_logger(), "Failed to zero tmr velocity on deactivate");
+    }
+    franka_cartesian_velocity_->release_interfaces();
+  }
   return CallbackReturn::SUCCESS;
 }
 

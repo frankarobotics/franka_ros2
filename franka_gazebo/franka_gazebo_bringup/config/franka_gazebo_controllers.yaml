@@ -26,6 +26,9 @@ controller_manager:
     cartesian_impedance_example_controller:
       type: franka_example_controllers/CartesianImpedanceExampleController
 
+    move_to_start_example_controller:
+      type: franka_example_controllers/MoveToStartExampleController
+
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster
 
@@ -214,6 +217,26 @@ model_example_controller:
   ros__parameters:
     robot_type: 'fr3'
     arm_prefix: ''
+
+move_to_start_example_controller:
+  ros__parameters:
+    robot_type: 'fr3'
+    k_gains:
+      - 600.0
+      - 600.0
+      - 600.0
+      - 600.0
+      - 250.0
+      - 150.0
+      - 50.0
+    d_gains:
+      - 30.0
+      - 30.0
+      - 30.0
+      - 30.0
+      - 10.0
+      - 10.0
+      - 5.0
 
 # Holds the prismatic spine against gravity (enabled globally in Gazebo).
 # On activation the JointTrajectoryController commands and holds the joint's

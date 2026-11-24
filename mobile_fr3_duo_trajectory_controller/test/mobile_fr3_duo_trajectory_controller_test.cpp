@@ -13,12 +13,34 @@
 // limitations under the License.
 
 #include <gtest/gtest.h>
+#include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "hardware_interface/handle.hpp"
+#include "hardware_interface/loaned_command_interface.hpp"
+#include "hardware_interface/loaned_state_interface.hpp"
+#include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "mobile_fr3_duo_trajectory_controller/mapping.hpp"
+#include "mobile_fr3_duo_trajectory_controller/mobile_fr3_duo_trajectory_controller.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "ros2_control_test_assets/descriptions.hpp"
 
 class MobileFR3DuoTrajectoryControllerTest : public ::testing::Test {
+ protected:
+  static void SetUpTestSuite() {
+    if (!rclcpp::ok()) {
+      rclcpp::init(0, nullptr);
+    }
+  }
+
+  static void TearDownTestSuite() {
+    if (rclcpp::ok()) {
+      rclcpp::shutdown();
+    }
+  }
+
   void SetUp() override {}
 };
 
@@ -217,3 +239,109 @@ TEST_F(MobileFR3DuoTrajectoryControllerTest, givenJointNamesWhenSortThenExpected
               expected_trajectory->points[i].time_from_start.nanosec);
   }
 };
+
+TEST_F(MobileFR3DuoTrajectoryControllerTest,
+       givenActiveControllerWhenDeactivatedAndReactivatedThenZerosBaseVelocityAndAssignsCleanly) {
+  const std::vector<std::string> joints = {
+      "planar_x",           "planar_y",           "planar_theta",       "left_fr3v2_joint1",
+      "left_fr3v2_joint2",  "left_fr3v2_joint3",  "left_fr3v2_joint4",  "left_fr3v2_joint5",
+      "left_fr3v2_joint6",  "left_fr3v2_joint7",  "right_fr3v2_joint1", "right_fr3v2_joint2",
+      "right_fr3v2_joint3", "right_fr3v2_joint4", "right_fr3v2_joint5", "right_fr3v2_joint6",
+      "right_fr3v2_joint7"};
+
+  auto controller =
+      std::make_unique<mobile_fr3_duo_trajectory_controller::MobileFR3DuoTrajectoryController>();
+  ASSERT_EQ(controller->init("test_full_body_controller",
+                             ros2_control_test_assets::minimal_robot_urdf, 1000, "",
+                             rclcpp::NodeOptions()
+                                 .allow_undeclared_parameters(true)
+                                 .automatically_declare_parameters_from_overrides(true)
+                                 .parameter_overrides({rclcpp::Parameter("joints", joints)})),
+            controller_interface::return_type::OK);
+
+  controller->get_node()->set_parameter(
+      {"k_gains", std::vector<double>{24.0, 24.0, 24.0, 24.0, 10.0, 6.0, 2.0}});
+  controller->get_node()->set_parameter(
+      {"d_gains", std::vector<double>{2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.5}});
+  controller->get_node()->set_parameter(
+      {"robot_prefixes", std::vector<std::string>{"", "left", "right"}});
+  controller->get_node()->set_parameter(
+      {"robot_types", std::vector<std::string>{"tmrv0_2", "fr3v2", "fr3v2"}});
+  controller->get_node()->set_parameter(
+      {"cartesian_velocity_interface_prefix", std::string("swerve_drive_controller/")});
+
+  ASSERT_EQ(controller->on_configure(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+
+  constexpr std::array<const char*, 6> kBaseVelNames = {"vx", "vy", "vz", "wx", "wy", "wz"};
+  std::array<double, 6> base_vel_commands = {1.0, -0.5, 0.2, 0.0, 0.0, 0.3};
+  std::array<double, 14> arm_effort_commands{};
+  std::array<double, 28> arm_states{};
+
+  std::vector<hardware_interface::CommandInterface> command_handles;
+  command_handles.reserve(20);
+  for (size_t i = 0; i < kBaseVelNames.size(); ++i) {
+    command_handles.emplace_back(std::string("swerve_drive_controller/") + kBaseVelNames[i],
+                                 "cartesian_velocity", &base_vel_commands[i]);
+  }
+  for (int arm = 0; arm < 2; ++arm) {
+    const std::string arm_prefix = (arm == 0) ? "left" : "right";
+    for (int j = 1; j <= 7; ++j) {
+      command_handles.emplace_back(arm_prefix + "_fr3v2_joint" + std::to_string(j),
+                                   hardware_interface::HW_IF_EFFORT,
+                                   &arm_effort_commands[arm * 7 + (j - 1)]);
+    }
+  }
+
+  std::vector<hardware_interface::StateInterface> state_handles;
+  state_handles.reserve(28);
+  for (int arm = 0; arm < 2; ++arm) {
+    const std::string arm_prefix = (arm == 0) ? "left" : "right";
+    for (int j = 1; j <= 7; ++j) {
+      const size_t base_idx = static_cast<size_t>(arm * 14 + (j - 1) * 2);
+      state_handles.emplace_back(arm_prefix + "_fr3v2_joint" + std::to_string(j),
+                                 hardware_interface::HW_IF_POSITION, &arm_states[base_idx]);
+      state_handles.emplace_back(arm_prefix + "_fr3v2_joint" + std::to_string(j),
+                                 hardware_interface::HW_IF_VELOCITY, &arm_states[base_idx + 1]);
+    }
+  }
+
+  auto assign_loaned_interfaces = [&]() {
+    std::vector<hardware_interface::LoanedCommandInterface> command_ifs;
+    command_ifs.reserve(command_handles.size());
+    for (auto& handle : command_handles) {
+      command_ifs.emplace_back(handle);
+    }
+    std::vector<hardware_interface::LoanedStateInterface> state_ifs;
+    state_ifs.reserve(state_handles.size());
+    for (auto& handle : state_handles) {
+      state_ifs.emplace_back(handle);
+    }
+    controller->assign_interfaces(std::move(command_ifs), std::move(state_ifs));
+  };
+
+  assign_loaned_interfaces();
+  ASSERT_EQ(controller->on_activate(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+
+  base_vel_commands = {0.25, -0.15, 0.0, 0.0, 0.0, 0.1};
+  ASSERT_EQ(controller->on_deactivate(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+  for (double cmd : base_vel_commands) {
+    EXPECT_DOUBLE_EQ(cmd, 0.0);
+  }
+  controller->release_interfaces();
+
+  assign_loaned_interfaces();
+  ASSERT_EQ(controller->on_activate(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+  base_vel_commands = {0.4, 0.2, 0.0, 0.0, 0.0, -0.1};
+  ASSERT_EQ(controller->update(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.01)),
+            controller_interface::return_type::OK);
+  for (double cmd : base_vel_commands) {
+    EXPECT_DOUBLE_EQ(cmd, 0.0);
+  }
+
+  base_vel_commands = {0.3, -0.1, 0.0, 0.0, 0.0, 0.2};
+  ASSERT_EQ(controller->on_deactivate(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+  for (double cmd : base_vel_commands) {
+    EXPECT_DOUBLE_EQ(cmd, 0.0);
+  }
+  controller->release_interfaces();
+}

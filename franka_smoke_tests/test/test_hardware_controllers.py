@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Single-session real-hardware controller-switching and gripper integration test."""
+"""Single-session FR3 controller-switching smoke test (real hardware and Gazebo)."""
 
 import os
 from pathlib import Path
@@ -36,9 +36,14 @@ from franka_smoke_tests.controller_test_utils import (
     get_selected_controllers,
     MOVE_TO_START_CONTROLLER,
     namespaced_name,
+    POST_DEACTIVATE_SETTLE_SEC,
     resolve_load_gripper,
     run_controller_in_session,
+    SINGLE_ARM_GAZEBO_CONTROLLERS,
+    SINGLE_ARM_HARDWARE_CONTROLLERS,
+    wait_for_controller_active,
 )
+from franka_smoke_tests.motion_test_utils import ensure_gz_sim_not_running
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -62,6 +67,9 @@ IN_RUN_IGNORE_PATTERNS = [
 ]
 SHUTDOWN_IGNORE_PATTERNS = DEFAULT_SHUTDOWN_IGNORE_PATTERNS + IN_RUN_IGNORE_PATTERNS
 
+INITIAL_GAZEBO_CONTROLLER = 'gravity_compensation_example_controller'
+EXPECTED_FR3_JOINTS = {f'fr3_joint{idx}' for idx in range(1, 8)}
+
 
 def _load_test_config(config_name: str = 'test_0.config.yaml') -> dict:
     config_path = Path(__file__).resolve().parent / 'config' / config_name
@@ -78,12 +86,54 @@ def _resolve_cli_launch_arg(arg_name: str, default: str = '') -> str:
     return default
 
 
+USE_GAZEBO = _resolve_cli_launch_arg('use_gazebo', 'false').lower() == 'true'
+
+
 def generate_test_description():
-    """Launch franka.launch.py and move_group.launch.py for single-session controller switching."""
+    """Launch FR3 controller-switching session on real hardware or in Gazebo."""
+    if USE_GAZEBO:
+        os.environ['GZ_IP'] = '127.0.0.1'
+        ensure_gz_sim_not_running()
+
+        gazebo_launch = IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                [
+                    PathJoinSubstitution(
+                        [
+                            FindPackageShare('franka_gazebo_bringup'),
+                            'launch',
+                            'gazebo_franka_arm_example_controller.launch.py',
+                        ]
+                    )
+                ]
+            ),
+            launch_arguments={
+                'robot_type': 'fr3',
+                'controller': INITIAL_GAZEBO_CONTROLLER,
+                'gz_args': 'empty.sdf -r -s --headless-rendering',
+                'rviz': 'false',
+            }.items(),
+        )
+        return (
+            LaunchDescription(
+                [
+                    gazebo_launch,
+                    launch_testing.actions.ReadyToTest(),
+                ]
+            ),
+            {
+                'use_gazebo': True,
+                'namespace': '',
+                'load_gripper': False,
+                'robot_type': 'fr3',
+            },
+        )
+
     config = _load_test_config('test_0.config.yaml')
     default_robot_type = os.environ.get(
         ROBOT_TYPE_ENV_VAR, str(config['robot_type'])
     ).strip()
+    cli_robot_type = _resolve_cli_launch_arg('robot_type', default_robot_type).strip()
     namespace = str(config.get('namespace', ''))
     arm_prefix = str(config.get('arm_prefix', ''))
     use_fake_hardware = str(config.get('use_fake_hardware', 'false'))
@@ -165,14 +215,16 @@ def generate_test_description():
             ]
         ),
         {
+            'use_gazebo': False,
             'namespace': namespace,
             'load_gripper': load_gripper_enabled,
+            'robot_type': cli_robot_type,
         },
     )
 
 
 class TestHardwareControllers(FakeHardwareTestBase):
-    """Single-session hardware test switching across all single-arm controllers and gripper."""
+    """Single-session FR3 smoke test switching across single-arm controllers and gripper."""
 
     NODE_NAME = 'hardware_controllers_test'
 
@@ -265,13 +317,15 @@ class TestHardwareControllers(FakeHardwareTestBase):
         return all_error_lines[seen_error_count:], len(all_error_lines)
 
     def test_single_session_controllers_and_gripper(
-        self, proc_output, namespace, load_gripper
+        self, proc_output, use_gazebo, namespace, load_gripper, robot_type='fr3'
     ):
         """
         Verify broadcasters, gripper actions, and single-arm controller switching in one session.
 
-        1. Waits for controller_manager, joint_state_broadcaster, and
-           franka_robot_state_broadcaster to be active and /joint_states to publish.
+        1. Waits for controller_manager, joint_state_broadcaster (and
+           franka_robot_state_broadcaster on hardware, or initial
+           gravity_compensation_example_controller in Gazebo) to be active and /joint_states
+           to publish.
         2. Pre-loads and configures move_to_start_example_controller once.
         3. Exercises franka_gripper via /franka_gripper/move when load_gripper is enabled.
         4. Cycles move_to_start -> deactivate -> configure target -> activate target ->
@@ -284,17 +338,56 @@ class TestHardwareControllers(FakeHardwareTestBase):
                 self.node, controller_manager_name(namespace)
             )
 
-        self.wait_for_stack_ready()
-        self.assertTrue(
-            self.controller_client.wait_for_controller_state(
-                FRANKA_ROBOT_STATE_BROADCASTER,
-                ['active'],
-                timeout_sec=CONTROLLER_STATE_TIMEOUT,
-            ),
-            f'{FRANKA_ROBOT_STATE_BROADCASTER} did not become active',
-        )
         joint_states_topic = namespaced_name('joint_states', namespace)
-        self.wait_for_joint_states(min_joints=7, topic=joint_states_topic)
+        if use_gazebo:
+            self.assertTrue(
+                self.controller_client.wait_for_services(timeout_sec=60.0),
+                'controller_manager services did not become available',
+            )
+            self.assertTrue(
+                self.controller_client.wait_for_controller_state(
+                    'joint_state_broadcaster',
+                    ['active'],
+                    timeout_sec=CONTROLLER_STATE_TIMEOUT,
+                ),
+                'joint_state_broadcaster did not become active',
+            )
+            joint_state = self.wait_for_joint_states(
+                min_joints=7, timeout_sec=30.0, topic=joint_states_topic
+            )
+            self.assertTrue(
+                EXPECTED_FR3_JOINTS.issubset(set(joint_state.name)),
+                f'Expected FR3 joints {sorted(EXPECTED_FR3_JOINTS)}, got {joint_state.name}',
+            )
+            active, active_reason = wait_for_controller_active(
+                self.controller_client, INITIAL_GAZEBO_CONTROLLER
+            )
+            self.assertTrue(
+                active,
+                f'Initial {INITIAL_GAZEBO_CONTROLLER} did not become active: {active_reason}',
+            )
+            self.assertTrue(
+                self.controller_client.switch_controllers(
+                    deactivate=[INITIAL_GAZEBO_CONTROLLER], strict=False
+                ),
+                f'Failed to deactivate initial {INITIAL_GAZEBO_CONTROLLER}',
+            )
+            time.sleep(POST_DEACTIVATE_SETTLE_SEC)
+            self.assertTrue(
+                self.controller_client.unload_controller(INITIAL_GAZEBO_CONTROLLER),
+                f'Failed to unload initial {INITIAL_GAZEBO_CONTROLLER}',
+            )
+        else:
+            self.wait_for_stack_ready()
+            self.assertTrue(
+                self.controller_client.wait_for_controller_state(
+                    FRANKA_ROBOT_STATE_BROADCASTER,
+                    ['active'],
+                    timeout_sec=CONTROLLER_STATE_TIMEOUT,
+                ),
+                f'{FRANKA_ROBOT_STATE_BROADCASTER} did not become active',
+            )
+            self.wait_for_joint_states(min_joints=7, topic=joint_states_topic)
 
         ready, reason = ensure_controller_inactive(
             self.controller_client, MOVE_TO_START_CONTROLLER
@@ -329,7 +422,14 @@ class TestHardwareControllers(FakeHardwareTestBase):
                     f'{new_error_lines}',
                 )
 
-        for controller_name in get_selected_controllers(load_gripper=load_gripper):
+        controllers = (
+            SINGLE_ARM_GAZEBO_CONTROLLERS
+            if use_gazebo
+            else SINGLE_ARM_HARDWARE_CONTROLLERS
+        )
+        for controller_name in get_selected_controllers(
+            controllers, load_gripper=load_gripper
+        ):
             with self.subTest(controller=controller_name):
                 ok, run_reason = run_controller_in_session(
                     self.node,
@@ -356,7 +456,13 @@ class TestHardwareControllers(FakeHardwareTestBase):
 
 @launch_testing.post_shutdown_test()
 class TestHardwareControllersShutdown(unittest.TestCase):
-    """Verify the single-session hardware launch exits without unexpected errors."""
+    """Verify the single-session FR3 launch exits without unexpected errors."""
+
+    @classmethod
+    def tearDownClass(cls):
+        """Clean up any lingering Gazebo processes after shutdown."""
+        if USE_GAZEBO:
+            ensure_gz_sim_not_running()
 
     def test_has_no_error(self, proc_output):
         """Check no unexpected [ERROR] messages appear across the full run."""

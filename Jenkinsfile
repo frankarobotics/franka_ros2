@@ -189,7 +189,8 @@ pipeline {
           fi
           colcon build \
             --base-paths src \
-            --cmake-args -DCMAKE_EXPORT_COMPILE_COMMANDS=ON  \
+            --cmake-args -DCMAKE_BUILD_TYPE=Release \
+                         -DCMAKE_EXPORT_COMPILE_COMMANDS=ON  \
                          -DCHECK_TIDY=ON \
                          -DBUILD_TESTS=OFF \
                          -DBUILD_TESTING=ON  \
@@ -201,7 +202,7 @@ pipeline {
       }
     }
 
-    // Run the unit tests (no hardware tests)
+    // Run the unit tests (no hardware or Gazebo tests)
     stage('Test') {
       options { skipDefaultCheckout true }
       agent {
@@ -218,7 +219,7 @@ pipeline {
             --packages-select-regex '^(franka_|mobile_fr3_duo)' \
             --packages-skip franka_gazebo_bringup \
             --event-handlers console_direct+ \
-            --ctest-args --exclude-regex 'test_hardware'
+            --ctest-args --exclude-regex 'test_hardware|test_gazebo_.*_controllers'
           colcon test-result --verbose
         '''
       }
@@ -245,9 +246,9 @@ pipeline {
           # gz-transport multicast discovery is unreliable inside containers;
           # force discovery over loopback so the spawner/bridge find the sim.
           export GZ_IP=127.0.0.1
-          colcon test \
+          colcon test --executor sequential \
             --base-paths src \
-            --packages-select franka_gazebo_bringup \
+            --packages-select franka_gazebo_bringup franka_smoke_tests \
             --event-handlers console_direct+ \
             --ctest-args --tests-regex test_gazebo \
             --return-code-on-test-failure
@@ -258,7 +259,7 @@ pipeline {
         always {
           // Do not allow empty results: if the stage ran but produced no XML
           // (e.g. the sim never launched), surface it rather than passing green.
-          junit allowEmptyResults: false, testResults: 'build/franka_gazebo_bringup/**/test_results/**/*.xml'
+          junit allowEmptyResults: false, testResults: 'build/franka_gazebo_bringup/**/test_results/**/*.xml, build/franka_smoke_tests/**/test_results/**/*test_gazebo*.xml'
         }
       }
     }

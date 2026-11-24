@@ -227,7 +227,10 @@ auto FrankaGazeboHardwareInterface::initGravityModel(
   }
   for (const auto& effort_joint : gravity_model_.effortJoints()) {
     effort_entities_.push_back(joints.at(effort_joint.joint_name));
+    effort_interface_names_.push_back(effort_joint.joint_name + "/" +
+                                      hardware_interface::HW_IF_EFFORT);
   }
+  effort_command_active_.assign(effort_entities_.size(), false);
 
   // Cache each arm joint's rotation axis while the JointAxis ECM component is still
   // populated (the wrapped system reads it here too, at joint registration). At run
@@ -407,7 +410,22 @@ auto FrankaGazeboHardwareInterface::export_command_interfaces()
 auto FrankaGazeboHardwareInterface::perform_command_mode_switch(
     const std::vector<std::string>& start_interfaces,
     const std::vector<std::string>& stop_interfaces) -> hardware_interface::return_type {
-  return wrapped_system_->perform_command_mode_switch(start_interfaces, stop_interfaces);
+  const auto result =
+      wrapped_system_->perform_command_mode_switch(start_interfaces, stop_interfaces);
+  if (result != hardware_interface::return_type::OK) {
+    return result;
+  }
+  for (std::size_t i = 0; i < effort_interface_names_.size(); ++i) {
+    if (std::find(stop_interfaces.begin(), stop_interfaces.end(), effort_interface_names_[i]) !=
+        stop_interfaces.end()) {
+      effort_command_active_[i] = false;
+    }
+    if (std::find(start_interfaces.begin(), start_interfaces.end(), effort_interface_names_[i]) !=
+        start_interfaces.end()) {
+      effort_command_active_[i] = true;
+    }
+  }
+  return result;
 }
 
 auto FrankaGazeboHardwareInterface::read(const rclcpp::Time& time, const rclcpp::Duration& period)
@@ -653,6 +671,18 @@ auto FrankaGazeboHardwareInterface::write(const rclcpp::Time& time, const rclcpp
     return result;
   }
 
+  for (std::size_t i = 0; i < effort_entities_.size(); ++i) {
+    if (!effort_command_active_[i]) {
+      // Zero JointForceCmd on inactive effort interfaces before computing gravity torque so an
+      // exception in computeGravityTorque cannot leave a residual force command overriding
+      // position or velocity control in DART.
+      auto* effort_command = ecm_->Component<sim::components::JointForceCmd>(effort_entities_[i]);
+      if (effort_command != nullptr && !effort_command->Data().empty()) {
+        effort_command->Data()[0] = 0.0;
+      }
+    }
+  }
+
   for (std::size_t i = 0; i < configuration_entities_.size(); ++i) {
     const auto* position =
         ecm_->Component<sim::components::JointPosition>(configuration_entities_[i]);
@@ -672,10 +702,10 @@ auto FrankaGazeboHardwareInterface::write(const rclcpp::Time& time, const rclcpp
   }
 
   for (std::size_t i = 0; i < effort_entities_.size(); ++i) {
+    if (!effort_command_active_[i]) {
+      continue;
+    }
     auto* effort_command = ecm_->Component<sim::components::JointForceCmd>(effort_entities_[i]);
-    // JointForceCmd exists only once an effort controller has claimed the interface; a
-    // nullptr/empty here means no claimant this cycle. In that case gz_ros2_control's own
-    // velocity-zero hold keeps the joint up, so dropping the gravity torque is safe.
     if (effort_command != nullptr && !effort_command->Data().empty()) {
       effort_command->Data()[0] += gravity_torques_[i];
     }

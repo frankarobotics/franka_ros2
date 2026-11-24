@@ -14,18 +14,21 @@
 
 
 """
-Shared utilities for controller integration tests.
+Controller lifecycle and single-session switching utilities for smoke tests.
 
-This module provides common functionality for testing ROS2 controllers:
+This module provides common functionality for testing ROS 2 controllers:
 - Controller state management and waiting
 - Single-session controller switching across single-arm and multi-arm setups
 - Running move_to_start controller and switching to target controllers
 - Trajectory-aligned run durations so motion-generator controllers stop at zero velocity
 """
 
+import atexit
 import math
 import os
+from pathlib import Path
 import socket
+import tempfile
 import time
 
 from franka_bringup.testing.controller_service_client import (
@@ -35,6 +38,7 @@ from rcl_interfaces.srv import GetParameters
 import rclpy
 from rclpy.node import Node as RclpyNode
 from rclpy.task import Future
+import yaml
 
 
 MOVE_TO_START_CONTROLLER = 'move_to_start_example_controller'
@@ -56,9 +60,34 @@ CONTROLLER_STATE_POLL_INTERVAL_SEC = 0.5
 POST_DEACTIVATE_SETTLE_SEC = 0.25
 GRIPPER_POST_DEACTIVATE_SETTLE_SEC = 1.5
 
+FULL_BODY_CONTROLLER_JOINTS = (
+    'planar_x',
+    'planar_y',
+    'planar_theta',
+    'left_fr3v2_joint1',
+    'left_fr3v2_joint2',
+    'left_fr3v2_joint3',
+    'left_fr3v2_joint4',
+    'left_fr3v2_joint5',
+    'left_fr3v2_joint6',
+    'left_fr3v2_joint7',
+    'right_fr3v2_joint1',
+    'right_fr3v2_joint2',
+    'right_fr3v2_joint3',
+    'right_fr3v2_joint4',
+    'right_fr3v2_joint5',
+    'right_fr3v2_joint6',
+    'right_fr3v2_joint7',
+)
+
 # Zero-velocity period (seconds) for each periodic example controller:
 # - joint_impedance and cartesian_impedance use 1 - cos(pi / 2.5 * t), so velocity is 0
 #   at multiples of 2.5 s (full cycle at 5.0 s).
+# - mobile_fr3_duo_joint_impedance commands cartesian velocity on the base with
+#   1 - cos(2 * pi / 8.0 * t) (k_mobile_time_max_ = 8.0), so base velocity is 0 at
+#   multiples of 8.0 s, while the arm joints use effort (torque) control
+#   (1 - cos(pi / 2.5 * t), 5.0 s period), whose deactivation does not invoke
+#   stopRobot() or trigger a motion-generator velocity discontinuity.
 # - joint_impedance_with_ik, joint_position, cartesian_pose, cartesian_orientation,
 #   cartesian_elbow, elbow use 1 - cos(pi / 5.0 * t), so velocity is 0 at multiples of 5.0 s.
 # - joint_velocity uses 1 - cos(2 * pi / 8.0 * t), so velocity and acceleration
@@ -67,6 +96,8 @@ GRIPPER_POST_DEACTIVATE_SETTLE_SEC = 1.5
 #   are 0 at multiples of 4.0 s.
 CONTROLLER_TRAJECTORY_PERIOD_SEC = {
     'joint_impedance_example_controller': 5.0,
+    'fr3_duo_joint_impedance_example_controller': 5.0,
+    'mobile_fr3_duo_joint_impedance_example_controller': 8.0,
     'cartesian_impedance_example_controller': 5.0,
     'joint_impedance_with_ik_example_controller': 5.0,
     'joint_position_example_controller': 5.0,
@@ -94,9 +125,73 @@ SINGLE_ARM_HARDWARE_CONTROLLERS = [
     'gripper_example_controller',
 ]
 
+SINGLE_ARM_GAZEBO_CONTROLLERS = [
+    'gravity_compensation_example_controller',
+    'joint_impedance_example_controller',
+    'cartesian_impedance_example_controller',
+    'model_example_controller',
+    'joint_position_example_controller',
+    'joint_velocity_example_controller',
+]
+
+FR3_DUO_CONTROLLERS = [
+    'fr3_duo_joint_impedance_example_controller',
+]
 MOBILE_FR3_DUO_CONTROLLERS = [
     'mobile_fr3_duo_joint_impedance_example_controller',
+    'full_body_controller',
 ]
+
+MOBILE_FR3_DUO_BASE_CONTROLLERS = [
+    'joint_state_broadcaster',
+    'swerve_drive_controller',
+]
+
+MOBILE_FR3_DUO_GAZEBO_BASE_CONTROLLERS = [
+    'joint_state_broadcaster',
+    'spine_joint_trajectory_controller',
+    'swerve_ik_controller',
+    'swerve_drive_controller',
+]
+
+
+def resolve_multi_robot_config_file(
+    config_path: str | os.PathLike,
+    cli_robot_ips: str = '',
+) -> tuple[str, dict]:
+    """
+    Load a multi-robot YAML config file and optionally override ``robot_ips``.
+
+    When ``cli_robot_ips`` is non-empty (e.g. ``"['172.16.0.5','172.16.0.6']"`` or
+    ``"172.16.0.5,172.16.0.6"``), writes a temporary YAML file with ``robot_ips``
+    overridden so ``fr3_duo.launch.py`` / ``mobile_fr3_duo.launch.py`` can consume
+    it without modifying the checked-in config file.
+    """
+    resolved_path = Path(config_path)
+    with resolved_path.open(encoding='utf-8') as config_file:
+        configs = yaml.safe_load(config_file)
+    config = next(iter(configs.values()))
+
+    raw_ips = cli_robot_ips.strip()
+    if not raw_ips:
+        return str(resolved_path), config
+
+    if raw_ips.startswith('['):
+        config['robot_ips'] = raw_ips
+    else:
+        ips = [ip.strip().strip("'\"") for ip in raw_ips.split(',') if ip.strip()]
+        config['robot_ips'] = '[' + ', '.join(f"'{ip}'" for ip in ips) + ']'
+
+    with tempfile.NamedTemporaryFile(
+        mode='w',
+        suffix='.config.yaml',
+        delete=False,
+        encoding='utf-8',
+    ) as temp_file:
+        yaml.safe_dump(configs, temp_file, sort_keys=False)
+        temp_path = temp_file.name
+    atexit.register(lambda path=temp_path: Path(path).unlink(missing_ok=True))
+    return temp_path, config
 
 
 def is_gripper_reachable(
@@ -572,7 +667,7 @@ def run_move_to_start(
 
 
 def run_controller_in_session(
-    node: RclpyNode,
+    node: RclpyNode | None,
     client: ControllerServiceClient,
     controller_name: str,
     *,
@@ -621,7 +716,9 @@ def run_controller_in_session(
                 else duration_sec
             )
             ok, reason = monitor_controller_active(
-                client, controller_name, target_duration
+                client,
+                controller_name,
+                target_duration,
             )
     finally:
         deactivated_ok = True

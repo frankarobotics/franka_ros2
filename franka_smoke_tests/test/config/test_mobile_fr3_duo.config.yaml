@@ -1,0 +1,12 @@
+mobile_fr3_duo_robot:
+  robot_types: "['tmrv0_2', 'fr3v2', 'fr3v2']"
+  # Override at runtime via: launch_test test_hardware_mobile_fr3_duo.py "robot_ips:=['<base_ip>','<left_ip>','<right_ip>']"
+  robot_ips: "['', '', '']"
+  robot_prefixes: "['', 'left', 'right']"
+  load_gripper: "false"
+  use_fake_hardware: "false"
+  fake_sensor_commands: "false"
+  namespace: ""
+  joint_state_rate: 30
+  thread_priority: 98
+  use_rviz: "false"

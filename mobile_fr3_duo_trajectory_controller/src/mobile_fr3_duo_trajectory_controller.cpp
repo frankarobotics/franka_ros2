@@ -222,7 +222,11 @@ CallbackReturn MobileFR3DuoTrajectoryController::on_activate(const rclcpp_lifecy
   current_trajectory_ = std::make_shared<Trajectory>();
   new_trajectory_msg_.writeFromNonRT(std::shared_ptr<trajectory_msgs::msg::JointTrajectory>());
 
-  franka_cartesian_velocity_->assign_loaned_command_interfaces(command_interfaces_);
+  franka_cartesian_velocity_->release_interfaces();
+  if (!franka_cartesian_velocity_->assign_loaned_command_interfaces(command_interfaces_)) {
+    RCLCPP_ERROR(logger, "Failed to assign loaned cartesian velocity command interfaces.");
+    return CallbackReturn::FAILURE;
+  }
 
   updateState(state_current_);
 
@@ -238,7 +242,13 @@ CallbackReturn MobileFR3DuoTrajectoryController::on_activate(const rclcpp_lifecy
 
 CallbackReturn MobileFR3DuoTrajectoryController::on_deactivate(const rclcpp_lifecycle::State&) {
   current_trajectory_.reset();
-  franka_cartesian_velocity_->release_interfaces();
+  if (franka_cartesian_velocity_) {
+    if (!franka_cartesian_velocity_->setCommand(Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero())) {
+      RCLCPP_WARN(get_node()->get_logger(),
+                  "Failed to zero mobile base cartesian velocity on deactivate");
+    }
+    franka_cartesian_velocity_->release_interfaces();
+  }
   return CallbackReturn::SUCCESS;
 }
 
