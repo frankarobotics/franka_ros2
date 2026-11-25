@@ -66,7 +66,8 @@
         robot_type="$(arg robot_type)"
         include_effort_command="$(arg gazebo_effort)"
         include_finger_joint="$(arg hand)"
-        arm_prefix="${modified_prefix}">
+        arm_prefix="${modified_prefix}"
+        scheduling_policy="detached">
       <hardware_plugin>
         <xacro:franka_gazebo_hardware_plugin gazebo_effort="$(arg gazebo_effort)"/>
       </hardware_plugin>

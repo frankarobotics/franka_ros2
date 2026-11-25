@@ -90,6 +90,15 @@ or load and start a different one:
       - bool
       - ``false``
       - Enable fake sensor command interfaces when fake hardware is used.
+    * - ``is_async``
+      - bool
+      - ``false``
+      - Run the hardware interface in an async thread (``self_paced`` on real
+        hardware, ``detached`` on fake hardware).
+    * - ``thread_priority``
+      - integer
+      - ``98``
+      - Real-time scheduler priority for the async hardware thread.
     * - ``joint_state_rate``
       - integer
       - ``30``
@@ -149,6 +158,11 @@ For example, this command starts a single robot in the ``franka1`` namespace:
       - ``''``
       - Optional comma-separated IP addresses that override ``robot_ip`` values in
         the config file.
+    * - ``is_async``
+      - string
+      - ``''``
+      - Optional boolean or comma-separated booleans that override ``is_async``
+        values in the config file.
 
 Update ``franka_bringup/config/franka.config.yaml`` with your robot IP address and,
 if needed, a unique ``namespace`` for each robot. Then start an example controller

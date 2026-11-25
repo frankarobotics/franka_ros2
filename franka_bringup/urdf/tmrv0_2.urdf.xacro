@@ -31,7 +31,8 @@
       mobile_robot_type="tmrv0_2"
       include_passive_base="false"
       is_async="$(arg is_async)"
-      thread_priority="$(arg thread_priority)">
+      thread_priority="$(arg thread_priority)"
+      scheduling_policy="${'detached' if '$(arg use_fake_hardware)'.lower() in ('true', '1') else 'self_paced'}">
     <hardware_plugin>
       <xacro:tmrv0_2_selected_hardware_plugin
           use_fake_hardware="$(arg use_fake_hardware)"

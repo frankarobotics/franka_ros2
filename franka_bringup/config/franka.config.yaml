@@ -17,6 +17,8 @@ ROBOT1: # Arbitrary identifier for the first robot (a Mnemonic)
   namespace: "" # Namespace for robot, any string (empty string allowed - meaningful names recommended)
   robot_ip: "localhost" # Robot’s IP address or hostname
   use_fake_hardware: "false" # Use simulated hardware ("true" or "false")
+  is_async: "false" # Run hardware interface in an async thread ("true" or "false")
+  thread_priority: 98 # Real-time priority for the async hardware thread
   use_rviz: "true" # Launch RViz if "true" (single instance for all namespaces)
 # Uncomment the following lines to add more robots in Namespaces
 # ROBOT2:
@@ -28,6 +30,8 @@ ROBOT1: # Arbitrary identifier for the first robot (a Mnemonic)
 #   namespace: "NS_2"
 #   robot_ip: "172.16.0.4"
 #   use_fake_hardware: "false"
+#   is_async: "false"
+#   thread_priority: 98
 #   use_rviz: "false"
 # ROBOT3:
 #   robot_type: ""
@@ -38,4 +42,6 @@ ROBOT1: # Arbitrary identifier for the first robot (a Mnemonic)
 #   namespace: "NS_3"
 #   robot_ip: "172.16.0.5"
 #   use_fake_hardware: "false"
+#   is_async: "false"
+#   thread_priority: 98
 #   use_rviz: "false"

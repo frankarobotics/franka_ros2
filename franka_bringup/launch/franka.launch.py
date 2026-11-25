@@ -21,6 +21,10 @@
 # load_gripper: Use Franka Gripper as an end-effector (default: 'false')
 # use_fake_hardware: Use fake hardware (default: 'false')
 # fake_sensor_commands: Fake sensor commands (default: 'false')
+# is_async: Run hardware interface in an async thread (self_paced on real
+#           hardware, detached on fake hardware) (default: 'false')
+# thread_priority: Real-time scheduler priority for the async hardware
+#                  thread (default: '98')
 # joint_state_rate: Rate for joint state publishing in Hz (default: '30')
 # load_franka_robot_state_broadcaster: Load franka_robot_state_broadcaster
 #                                      (default: 'true'). Set to 'false' for
@@ -113,6 +117,8 @@ def generate_robot_nodes(context):
             'hand': load_gripper_launch_configuration,
             'use_fake_hardware': LaunchConfiguration('use_fake_hardware').perform(context),
             'fake_sensor_commands': LaunchConfiguration('fake_sensor_commands').perform(context),
+            'is_async': LaunchConfiguration('is_async').perform(context),
+            'thread_priority': LaunchConfiguration('thread_priority').perform(context),
         },
     ).toprettyxml(indent='  ')
 
@@ -261,6 +267,19 @@ def generate_launch_description():
             'fake_sensor_commands',
             default_value='false',
             description='Fake sensor commands',
+        ),
+        DeclareLaunchArgument(
+            'is_async',
+            default_value='false',
+            description=(
+                'Run hardware interface in an async thread '
+                '(self_paced on real hardware, detached on fake hardware)'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'thread_priority',
+            default_value='98',
+            description='Real-time scheduler priority for the async hardware thread',
         ),
         DeclareLaunchArgument(
             'joint_state_rate',

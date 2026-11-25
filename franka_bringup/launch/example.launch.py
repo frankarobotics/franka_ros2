@@ -19,6 +19,11 @@
 #                   provided (e.g., 'franka.config.yaml'), it will be
 #                   looked up in franka_bringup/config/ directory.
 #                   (default: franka.config.yaml)
+# robot_ips: Comma-separated list of IP addresses; overrides robot_ip from the
+#            config file if provided (default: '')
+# is_async: Run hardware interface in an async thread ('true' or 'false', or
+#           comma-separated per robot); overrides is_async from the config file
+#           if provided (default: '')
 #
 # The example.launch.py launch file provides a flexible and unified interface
 # for launching Franka Robotics example controllers for single robot setups
@@ -88,6 +93,7 @@ def generate_robot_nodes(context):
 
     controller_names = LaunchConfiguration('controller_names').perform(context)
     robot_ips = LaunchConfiguration('robot_ips').perform(context)
+    is_async_arg = LaunchConfiguration('is_async').perform(context)
     configs = load_yaml(config_file)
     nodes = []
 
@@ -100,6 +106,13 @@ def generate_robot_nodes(context):
             )
         else:
             robot_ip = str(config['robot_ip'])
+
+        if is_async_arg:
+            is_async = get_parameter_for_config(
+                is_async_arg, num_configs=len(configs), config_index=index
+            )
+        else:
+            is_async = str(config.get('is_async', 'false'))
 
         # Single robot configuration: use franka.launch.py
         nodes.append(
@@ -121,6 +134,8 @@ def generate_robot_nodes(context):
                     'load_gripper': str(config['load_gripper']),
                     'use_fake_hardware': str(config['use_fake_hardware']),
                     'fake_sensor_commands': str(config['fake_sensor_commands']),
+                    'is_async': is_async,
+                    'thread_priority': str(config.get('thread_priority', '98')),
                     'joint_state_rate': str(config['joint_state_rate']),
                     'load_franka_robot_state_broadcaster': str(
                         config.get('load_franka_robot_state_broadcaster', 'true')
@@ -220,6 +235,12 @@ def generate_launch_description():
                 default_value='',
                 description='Comma-separated list of IP adresses (optional).'
                 ' If provided, these will override the robot_ip values in the config file.',
+            ),
+            DeclareLaunchArgument(
+                'is_async',
+                default_value='',
+                description='Run hardware interface in an async thread (optional).'
+                ' If provided, overrides the is_async values in the config file.',
             ),
             OpaqueFunction(function=generate_robot_nodes),
         ]

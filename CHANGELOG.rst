@@ -3,8 +3,9 @@ Changelog for package franka_ros2
 
 UNRELEASED
 ----------
-Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazzy
+Requires libfranka >= 0.20.4, franka_description >= 2.9.0, and realtime_tools >= 3.15.0, requires ROS 2 Jazzy
 
+* feat: Default async real-hardware macros (FR3 Duo, Mobile FR3 Duo) to ``self_paced``, Gazebo/fake async to ``detached`` (skipping overruns), and sync real hardware to ``expect_blocking_read_write``.
 * refactor: Migrate ``FrankaHardwareInterface`` off deprecated ``Handle`` export API. Joint state
   interfaces are now exported from the URDF declarations rather than unconditionally: on real TMR
   hardware, ``tmrv0_2_joint_{0,1,2,3}/effort`` are no longer exported, custom URDFs omitting a

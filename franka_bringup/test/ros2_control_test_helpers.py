@@ -67,6 +67,8 @@ class HardwareComponentInfo:
 
     name: str
     plugin: str
+    is_async: str = ''
+    async_params: dict[str, str] = field(default_factory=dict)
     params: dict[str, str] = field(default_factory=dict)
     joints: list[JointInfo] = field(default_factory=list)
     gpios: list[GpioInfo] = field(default_factory=list)
@@ -127,6 +129,12 @@ def parse_hardware_components(urdf_string: str) -> list[HardwareComponentInfo]:
 def _parse_ros2_control_block(block: ElementTree.Element) -> HardwareComponentInfo:
     """Parse a single <ros2_control> element into a HardwareComponentInfo."""
     name = block.get('name', '')
+    is_async = block.get('is_async', '')
+
+    async_params = {}
+    async_el = block.find('./properties/async')
+    if async_el is not None:
+        async_params = dict(async_el.attrib)
 
     # Extract hardware plugin and params
     hardware_el = block.find('.//hardware')
@@ -164,6 +172,8 @@ def _parse_ros2_control_block(block: ElementTree.Element) -> HardwareComponentIn
     return HardwareComponentInfo(
         name=name,
         plugin=plugin,
+        is_async=is_async,
+        async_params=async_params,
         params=params,
         joints=joints,
         gpios=gpios,
@@ -225,3 +235,12 @@ def get_gpio_indices(gpios: list[GpioInfo]) -> list[int]:
 def get_all_registered_joint_names(components: list[HardwareComponentInfo]) -> set[str]:
     """Return all joint names across all components."""
     return {j.name for c in components for j in c.joints}
+
+
+def expected_async_params(policy: str, priority: str = '98') -> dict[str, str]:
+    """Return the expected <properties>/<async> attributes for an async component."""
+    return {
+        'scheduling_policy': policy,
+        'print_warnings': 'true',
+        'thread_priority': priority,
+    }

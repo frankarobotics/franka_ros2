@@ -29,6 +29,7 @@ import pytest
 
 from ros2_control_test_helpers import (
     expand_wrapper_urdf,
+    expected_async_params,
     get_arm_components,
     get_bringup_wrapper,
     get_gpio_command_interfaces,
@@ -88,6 +89,24 @@ class TestFr3DuoHardwareTopology:
         )
         assert '172.16.0.2' in ips
         assert '172.16.0.3' in ips
+
+    @pytest.mark.parametrize(
+        'use_fake_hardware,expected_policy',
+        [('false', 'self_paced'), ('true', 'detached')],
+    )
+    def test_async_arms_scheduling_policy_by_hardware_backend(
+        self, use_fake_hardware: str, expected_policy: str
+    ):
+        """Real fr3_duo arms use self_paced async scheduling; fake arms use detached."""
+        components = load_fr3_duo(
+            use_fake_hardware=use_fake_hardware,
+            is_async='true',
+            thread_priority='98',
+        )
+        assert len(components) == 2
+        for component in components:
+            assert component.is_async == 'True'
+            assert component.async_params == expected_async_params(expected_policy, '98')
 
 
 class TestFr3DuoPerArmInterfaces:

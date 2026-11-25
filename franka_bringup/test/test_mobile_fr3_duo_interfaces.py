@@ -31,6 +31,7 @@ import pytest
 
 from ros2_control_test_helpers import (
     expand_wrapper_urdf,
+    expected_async_params,
     get_arm_components,
     get_bringup_wrapper,
     get_components_by_name,
@@ -88,6 +89,46 @@ class TestMobileHardwareTopology:
             'right_FrankaHardwareInterface',
         ])
         assert names == expected, f'Expected {expected}, got {names}'
+
+    @pytest.mark.parametrize(
+        'use_fake_hardware,expected_policy',
+        [('false', 'self_paced'), ('true', 'detached')],
+    )
+    def test_async_components_scheduling_policy_by_hardware_backend(
+        self, use_fake_hardware: str, expected_policy: str
+    ):
+        """Real TMR base and arms use self_paced async scheduling; fake uses detached."""
+        components = load_mobile_fr3_duo(
+            use_fake_hardware=use_fake_hardware,
+            is_async='true',
+            thread_priority='98',
+        )
+        assert len(components) == 3
+        for component in components:
+            assert component.is_async == 'True'
+            assert component.async_params == expected_async_params(expected_policy, '98')
+
+    @pytest.mark.parametrize(
+        'use_fake_hardware,expected_policy',
+        [('false', 'self_paced'), ('true', 'detached')],
+    )
+    def test_standalone_tmr_async_scheduling_policy_by_hardware_backend(
+        self, use_fake_hardware: str, expected_policy: str
+    ):
+        """Standalone tmrv0_2.urdf.xacro uses self_paced on real and detached on fake."""
+        urdf = expand_wrapper_urdf(
+            get_bringup_wrapper('tmrv0_2.urdf.xacro'),
+            mappings={
+                'use_fake_hardware': use_fake_hardware,
+                'is_async': 'true',
+                'thread_priority': '98',
+            },
+        )
+        components = parse_hardware_components(urdf)
+        assert len(components) == 1
+        assert components[0].name == 'TmrHardware'
+        assert components[0].is_async == 'True'
+        assert components[0].async_params == expected_async_params(expected_policy, '98')
 
 
 class TestMobileArmInterfaces:

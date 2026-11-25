@@ -23,8 +23,11 @@ from ament_index_python.packages import (
 )
 
 from launch import LaunchContext, LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 
 import pytest
+from ros2_control_test_helpers import expected_async_params, parse_hardware_components
 
 
 EXPECTED_MOVE_GROUP_ROBOT_TYPES = ['fer', 'fp3', 'fr3', 'fr3v2', 'fr3v2_1']
@@ -187,3 +190,168 @@ def test_move_group_resolves_supported_robot_types(robot_type: str) -> None:
     context.launch_configurations['arm_prefix'] = ''
     nodes = module.generate_robot_nodes(context)
     assert len(nodes) == 1
+
+
+def _build_launch_context(
+    launch_description: LaunchDescription, overrides: dict[str, str]
+) -> LaunchContext:
+    """Populate a LaunchContext with declared defaults and caller overrides."""
+    context = LaunchContext()
+    for entity in launch_description.entities:
+        if isinstance(entity, DeclareLaunchArgument) and entity.default_value is not None:
+            context.launch_configurations[entity.name] = ''.join(
+                sub.perform(context) for sub in entity.default_value
+            )
+    context.launch_configurations.update(overrides)
+    return context
+
+
+def _capture_robot_description(
+    monkeypatch: pytest.MonkeyPatch, module: object, context: LaunchContext
+) -> str:
+    """Run generate_robot_nodes(context) and capture the expanded URDF from xacro."""
+    captured: list[str] = []
+    real_process_file = module.xacro.process_file
+
+    def recording_process_file(*args, **kwargs):
+        doc = real_process_file(*args, **kwargs)
+        captured.append(doc.toxml())
+        return doc
+
+    monkeypatch.setattr(module.xacro, 'process_file', recording_process_file)
+    nodes = module.generate_robot_nodes(context)
+    assert nodes
+    assert len(captured) == 1
+    return captured[0]
+
+
+def _evaluate_launch_arguments(
+    context: LaunchContext, include_action: IncludeLaunchDescription
+) -> dict[str, str]:
+    """Evaluate an IncludeLaunchDescription's launch_arguments into a str dict."""
+    return {
+        perform_substitutions(context, normalize_to_list_of_substitutions(key)): (
+            perform_substitutions(context, normalize_to_list_of_substitutions(val))
+        )
+        for key, val in include_action.launch_arguments
+    }
+
+
+def test_franka_launch_default_sync_and_opt_in_async_scheduling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify franka.launch.py defaults to sync and selects self_paced vs detached when async."""
+    _, module = load_launch_module('franka_bringup', 'franka.launch.py')
+    launch_description = module.generate_launch_description()
+
+    default_context = _build_launch_context(
+        launch_description, {'robot_type': 'fr3', 'robot_ip': '172.16.0.4'}
+    )
+    default_components = parse_hardware_components(
+        _capture_robot_description(monkeypatch, module, default_context)
+    )
+    assert len(default_components) == 1
+    assert default_components[0].is_async == 'False'
+    assert default_components[0].async_params == {}
+
+    async_real_context = _build_launch_context(
+        launch_description,
+        {
+            'robot_type': 'fr3',
+            'robot_ip': '172.16.0.4',
+            'is_async': 'true',
+            'thread_priority': '96',
+        },
+    )
+    async_real_components = parse_hardware_components(
+        _capture_robot_description(monkeypatch, module, async_real_context)
+    )
+    assert len(async_real_components) == 1
+    assert async_real_components[0].is_async == 'True'
+    assert async_real_components[0].async_params == expected_async_params(
+        'self_paced', '96'
+    )
+
+    async_fake_context = _build_launch_context(
+        launch_description,
+        {
+            'robot_type': 'fr3',
+            'use_fake_hardware': 'true',
+            'is_async': 'true',
+            'thread_priority': '96',
+        },
+    )
+    async_fake_components = parse_hardware_components(
+        _capture_robot_description(monkeypatch, module, async_fake_context)
+    )
+    assert len(async_fake_components) == 1
+    assert async_fake_components[0].is_async == 'True'
+    assert async_fake_components[0].async_params == expected_async_params(
+        'detached', '96'
+    )
+
+
+def test_example_launch_forwards_is_async_and_thread_priority() -> None:
+    """Verify example.launch.py forwards is_async default and CLI override to franka.launch.py."""
+    _, module = load_launch_module('franka_bringup', 'example.launch.py')
+    launch_description = module.generate_launch_description()
+
+    default_context = _build_launch_context(
+        launch_description,
+        {'controller_names': 'gravity_compensation_example_controller'},
+    )
+    default_nodes = module.generate_robot_nodes(default_context)
+    include_actions = [
+        node for node in default_nodes if isinstance(node, IncludeLaunchDescription)
+    ]
+    assert len(include_actions) == 1
+    default_args = _evaluate_launch_arguments(default_context, include_actions[0])
+    assert default_args['is_async'] == 'false'
+    assert default_args['thread_priority'] == '98'
+
+    override_context = _build_launch_context(
+        launch_description,
+        {
+            'controller_names': 'gravity_compensation_example_controller',
+            'is_async': 'true',
+        },
+    )
+    override_nodes = module.generate_robot_nodes(override_context)
+    override_includes = [
+        node for node in override_nodes if isinstance(node, IncludeLaunchDescription)
+    ]
+    override_args = _evaluate_launch_arguments(override_context, override_includes[0])
+    assert override_args['is_async'] == 'true'
+
+
+def test_tmrv0_2_launch_default_sync_and_opt_in_self_paced_async(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify tmrv0_2.launch.py defaults to is_async=false and emits self_paced when true."""
+    _, module = load_launch_module('franka_bringup', 'tmrv0_2.launch.py')
+    launch_description = module.generate_launch_description()
+
+    default_context = _build_launch_context(
+        launch_description, {'controller_name': 'swerve_drive_controller'}
+    )
+    default_components = parse_hardware_components(
+        _capture_robot_description(monkeypatch, module, default_context)
+    )
+    assert len(default_components) == 1
+    assert default_components[0].is_async == 'False'
+    assert default_components[0].async_params == {}
+
+    async_context = _build_launch_context(
+        launch_description,
+        {
+            'controller_name': 'swerve_drive_controller',
+            'is_async': 'true',
+            'thread_priority': '95',
+        },
+    )
+    async_components = parse_hardware_components(
+        _capture_robot_description(monkeypatch, module, async_context)
+    )
+    assert len(async_components) == 1
+    assert async_components[0].is_async == 'True'
+    assert async_components[0].async_params == expected_async_params('self_paced', '95')

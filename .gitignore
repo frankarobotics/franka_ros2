@@ -14,6 +14,7 @@ franka_description
 
 #Third party packages
 gz_ros2_control/
+/realtime_tools/
 /ros2_control/
 olvx_descriptions_module
 ros2_robotiq_gripper
