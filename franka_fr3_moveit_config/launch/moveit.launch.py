@@ -18,6 +18,7 @@
 import os
 
 from ament_index_python.packages import get_package_share_directory
+import franka_bringup.launch_utils as launch_utils
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -31,7 +32,7 @@ from launch.substitutions import (
     Command,
     FindExecutable,
     LaunchConfiguration,
-    PathJoinSubstitution
+    PathJoinSubstitution,
 )
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -225,7 +226,11 @@ def generate_launch_description():
         package='controller_manager',
         executable='ros2_control_node',
         namespace=namespace,
-        parameters=[robot_description, ros2_controllers_path],
+        parameters=[
+            robot_description,
+            ros2_controllers_path,
+            launch_utils.ControllerManagerSyncOverrideFile(use_fake_hardware),
+        ],
         remappings=[('joint_states', 'franka/joint_states')],
         output={
             'stdout': 'screen',

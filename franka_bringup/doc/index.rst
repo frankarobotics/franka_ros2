@@ -94,7 +94,10 @@ or load and start a different one:
       - bool
       - ``false``
       - Run the hardware interface in an async thread (``self_paced`` on real
-        hardware, ``detached`` on fake hardware).
+        hardware, ``detached`` on fake hardware). When ``is_async`` and
+        ``use_fake_hardware`` are both ``false``, ``controller_manager`` runs
+        with ``hardware_synchronization.expect_blocking_read_write: true`` so
+        ``FrankaHardwareInterface::read()`` paces the 1 kHz loop directly.
     * - ``thread_priority``
       - integer
       - ``98``
@@ -112,6 +115,11 @@ or load and start a different one:
       - string
       - ``franka_bringup/config/controllers.yaml``
       - Override the controller configuration file passed to ``ros2_control_node``.
+        In synchronous real-hardware mode (``is_async:=false``,
+        ``use_fake_hardware:=false``), ``controller_manager`` uses the
+        ``hardware_synchronization.expect_blocking_read_write`` value from this
+        file (``true`` in the default ``controllers.yaml``); when ``is_async`` or
+        ``use_fake_hardware`` is ``true``, the launch file overrides it to ``false``.
 
 
 Namespace-enabled launch files

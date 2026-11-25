@@ -8,6 +8,8 @@
     ros__parameters:
       update_rate: 1000
       thread_priority: 97
+      hardware_synchronization:
+        expect_blocking_read_write: true
       overruns:
         manage: false
         print_warnings: false

@@ -77,6 +77,7 @@
 
 import os
 
+import franka_bringup.launch_utils as launch_utils
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -98,7 +99,11 @@ import xacro
 
 def generate_robot_nodes(context):
     load_gripper_launch_configuration = LaunchConfiguration('load_gripper').perform(context)
-    load_gripper = load_gripper_launch_configuration.lower() == 'true'
+    load_gripper = launch_utils.parse_launch_bool(load_gripper_launch_configuration)
+    use_fake_hardware_str = LaunchConfiguration('use_fake_hardware').perform(context)
+    use_fake_hardware = launch_utils.parse_launch_bool(use_fake_hardware_str)
+    is_async_str = LaunchConfiguration('is_async').perform(context)
+    is_async = launch_utils.parse_launch_bool(is_async_str)
     robot_type = LaunchConfiguration('robot_type').perform(context)
     arm_prefix = LaunchConfiguration('arm_prefix').perform(context)
     urdf_path = PathJoinSubstitution(
@@ -115,9 +120,9 @@ def generate_robot_nodes(context):
             'arm_prefix': LaunchConfiguration('arm_prefix').perform(context),
             'robot_ip': LaunchConfiguration('robot_ip').perform(context),
             'hand': load_gripper_launch_configuration,
-            'use_fake_hardware': LaunchConfiguration('use_fake_hardware').perform(context),
+            'use_fake_hardware': use_fake_hardware_str,
             'fake_sensor_commands': LaunchConfiguration('fake_sensor_commands').perform(context),
-            'is_async': LaunchConfiguration('is_async').perform(context),
+            'is_async': is_async_str,
             'thread_priority': LaunchConfiguration('thread_priority').perform(context),
         },
     ).toprettyxml(indent='  ')
@@ -125,6 +130,9 @@ def generate_robot_nodes(context):
     namespace = LaunchConfiguration('namespace').perform(context)
 
     controllers_yaml = LaunchConfiguration('controllers_yaml').perform(context)
+    hw_sync_override = launch_utils.get_controller_manager_sync_override_file(
+        not (is_async or use_fake_hardware)
+    )
 
     # CI-only real-time overlay (controllers.ci.yaml, shipped in the
     # franka_ros2 metapackage to keep franka_bringup/config clean), appended
@@ -163,6 +171,7 @@ def generate_robot_nodes(context):
             parameters=[
                 controllers_yaml,
                 *rt_overlay,
+                hw_sync_override,
                 {'robot_type': robot_type},
                 {'load_gripper': load_gripper},
                 {'arm_prefix': arm_prefix},
@@ -196,11 +205,9 @@ def generate_robot_nodes(context):
         ),
     ]
 
-    load_broadcaster = (
-        LaunchConfiguration('load_franka_robot_state_broadcaster').perform(context).lower()
-        == 'true'
+    load_broadcaster = launch_utils.parse_launch_bool(
+        LaunchConfiguration('load_franka_robot_state_broadcaster').perform(context)
     )
-    use_fake_hardware = LaunchConfiguration('use_fake_hardware').perform(context).lower() == 'true'
     if load_broadcaster and not use_fake_hardware:
         nodes.append(
             Node(
