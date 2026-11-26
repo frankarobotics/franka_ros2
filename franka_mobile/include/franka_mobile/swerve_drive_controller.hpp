@@ -22,6 +22,7 @@
 #include <Eigen/Dense>
 #include <controller_interface/chainable_controller_interface.hpp>
 #include <diff_drive_controller/speed_limiter.hpp>
+#include <franka_mobile/detail/body_twist.hpp>
 #include <franka_mobile/swerve_drive_controller_parameters.hpp>
 #include <franka_semantic_components/franka_cartesian_pose_interface.hpp>
 #include <franka_semantic_components/franka_cartesian_velocity_interface.hpp>
@@ -108,12 +109,11 @@ class SwerveDriveController : public controller_interface::ChainableControllerIn
 
   // pose integration in open loop
   Odometry odometry_;
-  // First open-loop update after activation re-seeds the odometry timestamp so the inactive
-  // gap is not integrated into the pose.
+  // First open-loop update after activation resets the odometry timestamp so an inactive gap
+  // is not integrated into the pose.
   bool reset_odometry_timestamp_{false};
   // twist differentiation in closed loop
-  Eigen::Vector3d p_;
-  Eigen::Quaterniond q_;
+  detail::ClosedLoopTwist closed_loop_twist_;
 
   // rate limiting
   std::unique_ptr<diff_drive_controller::SpeedLimiter> linear_x_limiter_;

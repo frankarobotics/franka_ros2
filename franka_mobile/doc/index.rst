@@ -14,7 +14,7 @@ The package provides:
 * ``franka_mobile/swerve_drive_controller``: this is the main drive controller for the tmr. Its main features are:
     - subscribes to `geometry_msgs::msg::TwistStamped` messages on ``~/cmd_vel`` 
     - publishes to `/tf` the odometry transformation between `world` and `base_link`. Frame names are configurable
-    - publishes to `~/odom` the `nav_msgs::msg::Odometry` containing the twist coming from the robot's master controller or simulation.
+    - publishes to `~/odom` a `nav_msgs::msg::Odometry` whose twist is expressed in `base_link_frame_id` (`child_frame_id`), integrated from the commanded velocity in open loop and differentiated from the state pose in closed loop.
     - writes to a loaned `franka_semantic_components::CartesianVelocity` command interface to send the desired twist to the robot (either real or simulated).
     - Both state and reference interfaces are configurable with prefixes for chaining purposes.
 * ``franka_mobile/swerve_ik_controller``: this controller is needed for simulation purposes, e.g. with gazebo. Its main features are:

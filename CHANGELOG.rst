@@ -26,6 +26,7 @@ Requires libfranka >= 0.20.4, franka_description >= 2.9.0, and realtime_tools >=
 * fix: gate Gazebo gravity torque on active effort command interfaces (and zero inactive effort commands before gravity computation) in ``FrankaGazeboHardwareInterface``.
 * fix: zero and release loaned base velocity interfaces on ``on_activate``/``on_deactivate`` in ``MobileFr3DuoJointImpedanceExampleController`` and ``MobileFR3DuoTrajectoryController``.
 * fix: default ``CMAKE_BUILD_TYPE`` to ``Release`` when unset across ``franka_ros2`` C++ packages and in ``Jenkinsfile``.
+* fix: populate ``child_frame_id`` from ``base_link_frame_id`` and express closed-loop twist in the base frame in ``swerve_drive_controller`` ``nav_msgs/Odometry``.
 
 v3.6.1 (2026-10-27)
 -------------------
