@@ -25,12 +25,14 @@ import pytest
 
 from ros2_control_test_helpers import (
     expand_wrapper_urdf,
+    expected_async_params,
     get_bringup_wrapper,
     get_gazebo_bringup_wrapper,
     get_gpio_command_interfaces,
     get_gpio_indices,
     parse_hardware_components,
 )
+import xacro
 
 
 ARM_ROBOT_TYPES = ['fer', 'fp3', 'fr3', 'fr3v2', 'fr3v2_1']
@@ -207,6 +209,66 @@ class TestFrankaArmEffortGating:
             assert 'effort' in cmd_names, (
                 f'{joint.name} should have effort with gazebo_effort=true'
             )
+
+
+class TestFrankaArmAsyncScheduling:
+    """Async xacros emit self_paced for real hardware and detached for fake hardware."""
+
+    def test_sync_default_omits_async_properties(self):
+        """With default is_async=false, no <async> properties element is emitted."""
+        components = load_franka_arm('fr3', robot_ip='192.168.1.1')
+        assert len(components) == 1
+        assert components[0].is_async == 'False'
+        assert components[0].async_params == {}
+
+    @pytest.mark.parametrize(
+        'use_fake_hardware,expected_policy',
+        [('false', 'self_paced'), ('true', 'detached')],
+    )
+    def test_async_scheduling_policy_by_hardware_backend(
+        self, use_fake_hardware: str, expected_policy: str
+    ):
+        """Real hardware uses self_paced; fake hardware uses detached."""
+        components = load_franka_arm(
+            'fr3',
+            robot_ip='192.168.1.1',
+            use_fake_hardware=use_fake_hardware,
+            is_async='true',
+            thread_priority='98',
+        )
+        assert len(components) == 1
+        component = components[0]
+        assert component.is_async == 'True'
+        assert component.async_params == expected_async_params(expected_policy, '98')
+
+    def test_gazebo_single_arm_is_synchronous(self):
+        """Gazebo franka_arm.gazebo.xacro expands as synchronous by default."""
+        components = load_franka_arm_gazebo('fr3', hand='true', gazebo_effort='false')
+        assert len(components) == 1
+        assert components[0].is_async == 'False'
+
+    def test_macro_explicit_detached_scheduling_policy(self):
+        """franka_arm_ros2_control forwards scheduling_policy=detached when async."""
+        snippet = """<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="test">
+  <xacro:include filename="$(find franka_hardware)/ros2_control/franka_arm.ros2_control.xacro"/>
+  <xacro:franka_arm_ros2_control
+      robot_type="fr3"
+      is_async="true"
+      thread_priority="97"
+      scheduling_policy="detached">
+    <hardware_plugin>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+    </hardware_plugin>
+  </xacro:franka_arm_ros2_control>
+</robot>
+"""
+        doc = xacro.parse(snippet)
+        xacro.process_doc(doc)
+        components = parse_hardware_components(doc.toxml())
+        assert len(components) == 1
+        assert components[0].is_async == 'True'
+        assert components[0].async_params == expected_async_params('detached', '97')
 
 
 if __name__ == '__main__':

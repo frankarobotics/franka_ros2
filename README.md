@@ -145,6 +145,7 @@ For detailed instructions on preparing VS Code to use `.devcontainer`, follow th
       ```bash
       vcs import src < src/dependency.repos --recursive --skip-existing
       ```
+      > **Upgrading an existing workspace:** If `src/ros2_control` was imported by an earlier container startup that applied the removed `manage_overruns` patch, reset it with `git -C src/ros2_control checkout -- hardware_interface` and re-run `vcs import src < src/dependency.repos --recursive`.
   7. **Build the workspace:**
       ```bash
       colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release

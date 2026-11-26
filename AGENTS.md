@@ -1,4 +1,4 @@
-# Copilot Instructions — franka_ros2
+# AGENTS.md — franka_ros2
 
 > **Living document.** When you discover an important, reusable insight (e.g. a
 > non-obvious build quirk, a naming convention not yet captured, a hard-won
@@ -37,9 +37,9 @@ Uses `ros2_control` for hardware abstraction and MoveIt for motion planning.
 - `franka_*` packages are the project's own code
 - `libfranka/` and `franka_description/` are **separate repos** with their own `AGENTS.md` — see those files for repo-specific conventions
 - `franka_hardware/ros2_control/` owns the ros2_control xacro macro library (hardware interface declarations for all robot configs); `franka_bringup/urdf/` has thin composition wrappers that combine `franka_description` models with these macros
-- `ros2_control/`, `realtime_tools/`, `gz_ros2_control/`, `serial/`, `zed_description/`, `ros2_robotiq_gripper/`, `olvx_descriptions_module/` are vendored dependencies — avoid modifying these unless patching
+- Hardware scheduling: real-hardware async macros in `franka_hardware/ros2_control/` default to `scheduling_policy="self_paced"` (requires `realtime_tools >= 3.15.0`), Gazebo and fake-hardware async use `scheduling_policy="detached"`, and single-robot real-hardware synchronous launches enable `hardware_synchronization.expect_blocking_read_write: true`
+- `ros2_control/`, `realtime_tools/`, `gz_ros2_control/`, `serial/`, `zed_description/`, `ros2_robotiq_gripper/`, `olvx_descriptions_module/` are vendored dependencies — avoid modifying these
 - `dependency.repos` defines external dependency versions (imported via `vcs`)
-- `patches/` contains patches applied on top of vendored deps (e.g., `manage_overruns.patch` for `ros2_control/hardware_interface`)
 
 ## Build & Test
 
@@ -98,7 +98,7 @@ All commits must include a `Signed-off-by:` line (DCO requirement). Use `git com
 - Base image: `ros:jazzy-ros-base`
 - Dev container config in `.devcontainer/`
 - `docker-compose.yml` runs with `--network host`, real-time ulimits, and privileged mode for robot communication
-- `franka_entrypoint.sh` imports dependencies via `vcs` and applies patches
+- `franka_entrypoint.sh` imports dependencies via `vcs`
 
 ## License
 

@@ -90,6 +90,18 @@ or load and start a different one:
       - bool
       - ``false``
       - Enable fake sensor command interfaces when fake hardware is used.
+    * - ``is_async``
+      - bool
+      - ``false``
+      - Run the hardware interface in an async thread (``self_paced`` on real
+        hardware, ``detached`` on fake hardware). When ``is_async`` and
+        ``use_fake_hardware`` are both ``false``, ``controller_manager`` runs
+        with ``hardware_synchronization.expect_blocking_read_write: true`` so
+        ``FrankaHardwareInterface::read()`` paces the 1 kHz loop directly.
+    * - ``thread_priority``
+      - integer
+      - ``98``
+      - Real-time scheduler priority for the async hardware thread.
     * - ``joint_state_rate``
       - integer
       - ``30``
@@ -103,6 +115,11 @@ or load and start a different one:
       - string
       - ``franka_bringup/config/controllers.yaml``
       - Override the controller configuration file passed to ``ros2_control_node``.
+        In synchronous real-hardware mode (``is_async:=false``,
+        ``use_fake_hardware:=false``), ``controller_manager`` uses the
+        ``hardware_synchronization.expect_blocking_read_write`` value from this
+        file (``true`` in the default ``controllers.yaml``); when ``is_async`` or
+        ``use_fake_hardware`` is ``true``, the launch file overrides it to ``false``.
 
 
 Namespace-enabled launch files
@@ -149,6 +166,11 @@ For example, this command starts a single robot in the ``franka1`` namespace:
       - ``''``
       - Optional comma-separated IP addresses that override ``robot_ip`` values in
         the config file.
+    * - ``is_async``
+      - string
+      - ``''``
+      - Optional boolean or comma-separated booleans that override ``is_async``
+        values in the config file.
 
 Update ``franka_bringup/config/franka.config.yaml`` with your robot IP address and,
 if needed, a unique ``namespace`` for each robot. Then start an example controller

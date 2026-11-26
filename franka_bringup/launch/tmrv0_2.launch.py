@@ -21,6 +21,10 @@
 # controller_name: Controller name to spawn (required).
 # use_fake_hardware: Use fake hardware (default: 'false')
 # fake_sensor_commands: Fake sensor commands (default: 'false')
+# is_async: Run hardware interface in an async thread; overrides is_async from
+#           the config file (default: 'false')
+# thread_priority: Real-time scheduler priority for the async hardware thread;
+#                  overrides thread_priority from the config file (default: '98')
 # joint_state_rate: Rate for joint state publishing in Hz (default: '30')
 # namespace: Namespace for the robot (default: '')
 # robot_ip: Robot IP address; overrides robot_ip from the config file
@@ -84,14 +88,25 @@ def generate_robot_nodes(context):
         config.get('robot_ip', '172.16.16.10')
     )
     use_fake_hardware_str = str(config.get('use_fake_hardware', 'false'))
+    use_fake_hardware = launch_utils.parse_launch_bool(use_fake_hardware_str)
     fake_sensor_commands_str = str(config.get('fake_sensor_commands', 'false'))
+    is_async_str = LaunchConfiguration('is_async').perform(context) or str(
+        config.get('is_async', 'false')
+    )
+    is_async = launch_utils.parse_launch_bool(is_async_str)
+    thread_priority_str = LaunchConfiguration('thread_priority').perform(context) or str(
+        config.get('thread_priority', '98')
+    )
     namespace = str(config.get('namespace', ''))
     joint_state_rate = int(config.get('joint_state_rate', 30))
-    use_rviz = (
-        LaunchConfiguration('use_rviz').perform(context) or str(config.get('use_rviz', 'true'))
-    ).lower() == 'true'
+    use_rviz = launch_utils.parse_launch_bool(
+        LaunchConfiguration('use_rviz').perform(context) or config.get('use_rviz', 'true')
+    )
 
     controllers_yaml = LaunchConfiguration('controllers_yaml').perform(context)
+    hw_sync_override = launch_utils.get_controller_manager_sync_override_file(
+        not (is_async or use_fake_hardware)
+    )
 
     # Build URDF path
     urdf_path = PathJoinSubstitution(
@@ -109,6 +124,8 @@ def generate_robot_nodes(context):
             'robot_ip': robot_ip,
             'use_fake_hardware': use_fake_hardware_str,
             'fake_sensor_commands': fake_sensor_commands_str,
+            'is_async': is_async_str,
+            'thread_priority': thread_priority_str,
         },
     ).toprettyxml(indent='  ')
 
@@ -131,6 +148,7 @@ def generate_robot_nodes(context):
             namespace=namespace,
             parameters=[
                 controllers_yaml,
+                hw_sync_override,
                 {'robot_type': robot_type},
                 {'arm_prefix': arm_prefix},
             ],
@@ -242,6 +260,18 @@ def generate_launch_description():
             default_value='',
             choices=['', 'true', 'false'],
             description="'true' or 'false'. Overrides use_rviz from the config file if set.",
+        ),
+        DeclareLaunchArgument(
+            'is_async',
+            default_value='',
+            description="Run hardware interface in an async thread ('true' or 'false'). "
+            'Overrides is_async from the config file if set.',
+        ),
+        DeclareLaunchArgument(
+            'thread_priority',
+            default_value='',
+            description='Real-time scheduler priority for the async hardware thread. '
+            'Overrides thread_priority from the config file if set.',
         ),
     ]
 

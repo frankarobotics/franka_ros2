@@ -14,8 +14,7 @@
     <ros2_control name="controller_manager" type="system" is_async="${is_async}">
       <xacro:if value="${is_async}">
         <properties>
-          <async scheduling_policy="detached" print_warnings="true" thread_priority="${thread_priority}"
-            manage_overruns="false"/>
+          <async scheduling_policy="detached" print_warnings="true" thread_priority="${thread_priority}"/>
         </properties>
       </xacro:if>
       <hardware>

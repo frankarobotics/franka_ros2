@@ -23,6 +23,7 @@
   <xacro:arg name="fake_sensor_commands" default="false"/>
   <xacro:arg name="is_async" default="false"/>
   <xacro:arg name="thread_priority" default="98"/>
+  <xacro:property name="async_scheduling_policy" value="${'detached' if '$(arg use_fake_hardware)'.lower() in ('true', '1') else 'self_paced'}"/>
 
   <!-- Arm prefixes (hardcoded as in mobile_fr3_duo_v0_2.xacro) -->
   <xacro:property name="arm_prefixes_list" value="${['left','right']}"/>
@@ -33,6 +34,7 @@
       include_passive_base="false"
       is_async="$(arg is_async)"
       thread_priority="$(arg thread_priority)"
+      scheduling_policy="${async_scheduling_policy}"
       include_spine="1">
     <hardware_plugin>
       <xacro:tmrv0_2_selected_hardware_plugin
@@ -52,7 +54,8 @@
         include_finger_joint="false"
         arm_prefix="${arm_prefixes_list[arm_index]}_"
         is_async="$(arg is_async)"
-        thread_priority="$(arg thread_priority)">
+        thread_priority="$(arg thread_priority)"
+        scheduling_policy="${async_scheduling_policy}">
       <hardware_plugin>
         <xacro:franka_selected_arm_hardware_plugin
             use_fake_hardware="$(arg use_fake_hardware)"

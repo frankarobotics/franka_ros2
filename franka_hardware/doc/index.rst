@@ -121,7 +121,11 @@ The ``ros2_control_node`` process **stays alive** — no restart is needed.
 
 This recovery path applies only to ``franka::ControlException``. A
 ``franka::NetworkException`` still returns ``ERROR`` from the hardware component
-and deactivates the state broadcasters.
+and deactivates the state broadcasters; when ``controller_manager`` runs with
+``hardware_synchronization.expect_blocking_read_write: true``, it then logs a
+throttled ``Is the hardware interface not blocking correctly?`` warning until
+relaunch because the component is no longer in the ``active`` or ``inactive``
+state where ``read()`` runs.
 
 Recovery Steps
 ^^^^^^^^^^^^^^

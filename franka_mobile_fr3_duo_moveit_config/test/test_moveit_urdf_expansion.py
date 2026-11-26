@@ -73,6 +73,16 @@ def has_effort_command(urdf: str) -> bool:
     return 'command_interface name="effort"' in urdf
 
 
+def async_blocks(urdf: str) -> list[dict[str, str]]:
+    """Return the attribute dict of each <ros2_control>'s <properties>/<async> element."""
+    root = ElementTree.fromstring(urdf)
+    blocks = []
+    for block in root.findall('.//ros2_control'):
+        async_el = block.find('./properties/async')
+        blocks.append(dict(async_el.attrib) if async_el is not None else {})
+    return blocks
+
+
 # Args expand cleanly with defaults; only the differentiating flags are mapped.
 CASES = {
     'real': {'simulate_in_gazebo': 'false'},
@@ -136,3 +146,26 @@ def test_gz_system_iff_simulate(case: str, expect_gz_system: bool):
 def test_effort_iff_gazebo_effort(case: str, expect_effort: bool):
     """In Gazebo, effort command interfaces appear only when gazebo_effort:=true."""
     assert has_effort_command(expand(CASES[case])) == expect_effort
+
+
+@pytest.mark.parametrize(
+    'case, expected_policy, expected_count',
+    [
+        ('real', 'self_paced', 3),
+        ('fake', 'detached', 3),
+        ('gz_effort_false', 'detached', 1),
+        ('gz_effort_true', 'detached', 1),
+    ],
+)
+def test_async_scheduling_policy_by_backend(
+    case: str, expected_policy: str, expected_count: int
+):
+    """Real hardware blocks use self_paced; fake hardware and Gazebo use detached."""
+    blocks = async_blocks(expand(CASES[case]))
+    assert len(blocks) == expected_count
+    for attrs in blocks:
+        assert attrs == {
+            'scheduling_policy': expected_policy,
+            'print_warnings': 'true',
+            'thread_priority': '98',
+        }

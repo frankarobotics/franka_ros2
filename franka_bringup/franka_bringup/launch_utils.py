@@ -13,12 +13,97 @@
 # limitations under the License.
 
 import ast
+import atexit
 import os
 import sys
-
+import tempfile
 from typing import List, Sized
 
+from launch import LaunchContext, Substitution
+from launch.some_substitutions_type import SomeSubstitutionsType
+from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 import yaml
+
+_CM_SYNC_OVERRIDE_FILES: dict[bool, str] = {}
+
+
+def parse_launch_bool(value: object) -> bool:
+    """Parse a ROS 2 launch boolean ('true'/'1', case-insensitive) into a Python bool."""
+    return str(value).strip().lower() in ('true', '1')
+
+
+def _cleanup_cm_sync_override_files():
+    for path in list(_CM_SYNC_OVERRIDE_FILES.values()):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+atexit.register(_cleanup_cm_sync_override_files)
+
+
+def get_controller_manager_sync_override_file(expect_blocking_read_write: bool) -> str:
+    """
+    Return a controller_manager-scoped YAML parameter file for hardware_synchronization.
+
+    Keying under /**/controller_manager updates the controller_manager parameter slot
+    in rcl_yaml_param_parser directly, so the override wins even when an earlier
+    parameter file or inline dictionary registered the wildcard /** slot first.
+    """
+    flag = bool(expect_blocking_read_write)
+    existing = _CM_SYNC_OVERRIDE_FILES.get(flag)
+    if existing is not None and os.path.isfile(existing):
+        return existing
+    payload = {
+        '/**': {
+            'controller_manager': {
+                'ros__parameters': {
+                    'hardware_synchronization': {
+                        'expect_blocking_read_write': flag,
+                    }
+                }
+            }
+        }
+    }
+    with tempfile.NamedTemporaryFile(
+        mode='w',
+        prefix='franka_cm_hw_sync_',
+        suffix='.yaml',
+        delete=False,
+        encoding='utf-8',
+    ) as param_file:
+        yaml.safe_dump(payload, param_file, default_flow_style=False)
+        _CM_SYNC_OVERRIDE_FILES[flag] = param_file.name
+        return param_file.name
+
+
+class ControllerManagerSyncOverrideFile(Substitution):
+    """Substitution returning a controller_manager-scoped sync-override YAML path."""
+
+    def __init__(self, *disable_conditions: SomeSubstitutionsType) -> None:
+        """
+        Create a substitution for hardware_synchronization.expect_blocking_read_write.
+
+        When any condition evaluates to a truthy launch boolean ('true' or '1'),
+        the returned file sets expect_blocking_read_write to False; otherwise True.
+        """
+        super().__init__()
+        self._disable_conditions = [
+            normalize_to_list_of_substitutions(cond) for cond in disable_conditions
+        ]
+
+    def describe(self) -> str:
+        """Return a human-readable description of this substitution."""
+        return 'ControllerManagerSyncOverrideFile(...)'
+
+    def perform(self, context: LaunchContext) -> str:
+        """Evaluate conditions and return the corresponding override YAML path."""
+        disable = any(
+            parse_launch_bool(perform_substitutions(context, cond))
+            for cond in self._disable_conditions
+        )
+        return get_controller_manager_sync_override_file(not disable)
 
 
 def load_yaml(file_path):

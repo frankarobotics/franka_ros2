@@ -19,7 +19,7 @@ description: 'Audit and fix documentation drift in franka_ros2 packages. Use whe
 | `<pkg>/doc/index.rst` | Package user documentation (Sphinx RST) | Most `franka_*` packages |
 | `<pkg>/README.md` | Package overview, quick-start | Some packages |
 | `src/README.md` | Top-level workspace guide | Root |
-| `src/.github/copilot-instructions.md` | AI agent context, conventions | Workspace-wide |
+| `src/AGENTS.md` (referenced by `src/CLAUDE.md`) | AI agent context, conventions | Workspace-wide |
 | Launch file docstrings | Launch argument descriptions | `franka_bringup`, `franka_gazebo_bringup` |
 | Config YAML comments | Parameter explanations | `franka_bringup/config/` |
 
@@ -139,7 +139,7 @@ For a full workspace audit:
 
 1. Iterate over all `franka_*` packages with `doc/` folders
 2. Run all cross-reference checks above
-3. Also check `src/README.md` and `copilot-instructions.md` for accuracy
+3. Also check `src/README.md`, `src/AGENTS.md`, and `src/CLAUDE.md` for accuracy
 4. Produce a consolidated report
 
 ## Common Drift Patterns

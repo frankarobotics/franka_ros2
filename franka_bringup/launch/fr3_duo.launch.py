@@ -112,7 +112,7 @@ def generate_robot_nodes(context):
     load_gripper_str = str(config.get('load_gripper', 'false'))
     namespace = str(config.get('namespace', ''))
     joint_state_rate = int(config.get('joint_state_rate', 30))
-    use_rviz = str(config.get('use_rviz', 'true')).lower() == 'true'
+    use_rviz = launch_utils.parse_launch_bool(config.get('use_rviz', 'true'))
     thread_priority_str = str(config.get('thread_priority', 98))
 
     controllers_yaml = LaunchConfiguration('controllers_yaml').perform(context)
@@ -188,6 +188,7 @@ def generate_robot_nodes(context):
             namespace=namespace,
             parameters=[
                 controllers_yaml,
+                launch_utils.get_controller_manager_sync_override_file(False),
                 {'robot_types': robot_types_list},
                 {'arm_prefixes': arm_prefixes_list},
             ],

@@ -3,18 +3,19 @@
 
   <xacro:include filename="$(find franka_hardware)/ros2_control/franka_ros2_control_macros.xacro"/>
 
+  <!-- scheduling_policy defaults to self_paced for blocking real hardware; non-blocking mock/Gazebo plugins must pass detached. -->
   <xacro:macro name="tmrv0_2_ros2_control"
     params="mobile_robot_type
             is_async:=false
             thread_priority:=98
+            scheduling_policy:='self_paced'
             include_passive_base
             include_spine:=0
             **hardware_plugin">
     <ros2_control name="TmrHardware" type="system" is_async="${is_async}">
       <xacro:if value="${is_async}">
         <properties>
-          <async scheduling_policy="detached" print_warnings="true" thread_priority="${thread_priority}"
-            manage_overruns="false"/>
+          <async scheduling_policy="${scheduling_policy}" print_warnings="true" thread_priority="${thread_priority}"/>
         </properties>
       </xacro:if>
       <hardware>

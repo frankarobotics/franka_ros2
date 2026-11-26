@@ -31,7 +31,8 @@
       include_finger_joint="false"
       arm_prefix="${modified_prefix}"
       is_async="$(arg is_async)"
-      thread_priority="$(arg thread_priority)">
+      thread_priority="$(arg thread_priority)"
+      scheduling_policy="${'detached' if '$(arg use_fake_hardware)'.lower() in ('true', '1') else 'self_paced'}">
     <hardware_plugin>
       <!-- Real-vs-mock selection stays at the bringup entry level. -->
       <xacro:if value="$(arg use_fake_hardware)">
