@@ -35,7 +35,7 @@ inline double yawOf(const Eigen::Quaterniond& q) {
  * nav_msgs/Odometry expresses its twist in child_frame_id (the base), so the odom-frame
  * displacement is rotated into the base's axes at the mid-heading:
  * \f$ v_b = R(\psi_0 + \Delta\psi/2)^\top \, \Delta p / \Delta t \f$, exact up to a factor
- * \f$ \mathrm{sinc}(\Delta\psi/2) \f$ for a constant twist (1 - 2e-5 at 1 rad/s over 20 ms).
+ * \f$ \mathrm{sinc}(\Delta\psi/2) \f$ for a constant twist.
  *
  * @param p0, q0  Pose at the start, in the odometry frame.
  * @param p1, q1  Pose at the end, in the odometry frame.
@@ -52,6 +52,76 @@ inline Eigen::Vector3d bodyTwist(const Eigen::Vector3d& p0,
       Eigen::Rotation2Dd(-(yaw0 + 0.5 * dyaw)) * (p1 - p0).head<2>();
   return {displacement.x() / dt, displacement.y() / dt, dyaw / dt};
 }
+
+/**
+ * @brief Stateful planar pose differentiator producing body-frame twists (vx, vy, wz).
+ *
+ * The first update after construction or reseed() captures the baseline pose and returns zero
+ * twist so an inactive gap cannot spike the output. Subsequent updates with dt > 0 return
+ * bodyTwist() over the elapsed time since the last pose (including any positive durations
+ * recorded via skip()) and advance the stored pose. When dt <= 0, the stored pose advances to
+ * the new sample, any accumulated skipped duration is cleared, and zero twist is returned so
+ * the following positive-dt step does not spike across a clock glitch.
+ */
+class ClosedLoopTwist {
+ public:
+  /**
+   * @brief Marks the next update() call as a baseline seed instead of a differentiation step.
+   */
+  void reseed() {
+    needs_seed_ = true;
+    pending_dt_ = 0.0;
+  }
+
+  /**
+   * @brief Records a cycle whose pose read was skipped so the next valid update() divides by
+   *        the full elapsed time instead of a single cycle period.
+   *
+   * @param dt  Elapsed time [s] for the skipped cycle; non-positive values and calls prior to
+   *            the initial seed are ignored.
+   */
+  void skip(double dt) {
+    if (!needs_seed_ && dt > 0.0) {
+      pending_dt_ += dt;
+    }
+  }
+
+  /**
+   * @brief Updates the differentiator with a new pose in the odometry frame.
+   *
+   * @param p   Current position in the odometry frame.
+   * @param q   Current orientation in the odometry frame.
+   * @param dt  Elapsed time [s] since the previous cycle.
+   * @return Body-frame twist (vx, vy, wz), or zero when seeding or when dt <= 0.
+   */
+  Eigen::Vector3d update(const Eigen::Vector3d& p, const Eigen::Quaterniond& q, double dt) {
+    if (needs_seed_) {
+      p_ = p;
+      q_ = q;
+      pending_dt_ = 0.0;
+      needs_seed_ = false;
+      return Eigen::Vector3d::Zero();
+    }
+    if (dt <= 0.0) {
+      p_ = p;
+      q_ = q;
+      pending_dt_ = 0.0;
+      return Eigen::Vector3d::Zero();
+    }
+    const double total_dt = pending_dt_ + dt;
+    pending_dt_ = 0.0;
+    const Eigen::Vector3d twist = bodyTwist(p_, q_, p, q, total_dt);
+    p_ = p;
+    q_ = q;
+    return twist;
+  }
+
+ private:
+  Eigen::Vector3d p_{Eigen::Vector3d::Zero()};
+  Eigen::Quaterniond q_{Eigen::Quaterniond::Identity()};
+  double pending_dt_{0.0};
+  bool needs_seed_{true};
+};
 
 }  // namespace detail
 }  // namespace franka_mobile

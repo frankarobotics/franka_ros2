@@ -96,20 +96,6 @@ controller_interface::return_type SwerveDriveController::update_and_write_comman
   double command_linear_y = reference_interfaces_[FrankaCartesianVelocityInterface::VY];
   double command_angular_z = reference_interfaces_[FrankaCartesianVelocityInterface::WZ];
 
-  bool should_publish = false;
-  const rclcpp::Duration publish_period = rclcpp::Duration::from_seconds(1 / publish_rate_);
-
-  try {
-    if (previous_publish_timestamp_ + publish_period < time) {
-      previous_publish_timestamp_ += publish_period;
-      should_publish = true;
-    }
-  } catch (const std::runtime_error&) {
-    // Handle exceptions when the time source changes and initialize publish timestamp
-    previous_publish_timestamp_ = time;
-    should_publish = true;
-  }
-
   double x = 0, y = 0, yaw = 0, vx = 0, vy = 0, wz = 0;
   if (odom_open_loop_) {  // update odometry from command interface
     if (std::isfinite(command_linear_x) && std::isfinite(command_linear_y) &&
@@ -126,10 +112,11 @@ controller_interface::return_type SwerveDriveController::update_and_write_comman
       wz = odometry_.getAngular();
       yaw = odometry_.getHeading();
     }
-  } else {  // pose from the state interface, twist by differencing it
+  } else {
     Eigen::Quaterniond q;
     Eigen::Vector3d p;
     if (!franka_cartesian_pose_->getCurrentOrientationAndTranslation(q, p)) {
+      closed_loop_twist_.skip(period.seconds());
       RCLCPP_ERROR(
           get_node()->get_logger(),
           "Failed to read the cartesian pose state interfaces; skipping closed-loop update");
@@ -138,34 +125,32 @@ controller_interface::return_type SwerveDriveController::update_and_write_comman
     x = p.x();
     y = p.y();
     yaw = detail::yawOf(q);
-    if (reset_odometry_timestamp_) {
-      twist_start_time_ = time;
-      p_ = p;
-      q_ = q;
-      reset_odometry_timestamp_ = false;
-    }
-    // Over a publish period rather than one tick: a 1 kHz difference of the pose is mostly noise.
-    if (should_publish) {
-      const double dt = (time - twist_start_time_).seconds();
-      if (dt > 0.0) {
-        const Eigen::Vector3d twist = detail::bodyTwist(p_, q_, p, q, dt);
-        vx = twist.x();
-        vy = twist.y();
-        wz = twist.z();
-      }
-      twist_start_time_ = time;
-      p_ = p;
-      q_ = q;
-    }
+    // Single-cycle 1 kHz pose differencing is unsmoothed and therefore noisy.
+    const Eigen::Vector3d twist = closed_loop_twist_.update(p, q, period.seconds());
+    vx = twist.x();
+    vy = twist.y();
+    wz = twist.z();
   }
 
   const Eigen::Quaterniond orientation{Eigen::AngleAxisd{yaw, Eigen::Vector3d::UnitZ()}};
 
+  bool should_publish = false;
+  const rclcpp::Duration publish_period = rclcpp::Duration::from_seconds(1 / publish_rate_);
+
+  try {
+    if (previous_publish_timestamp_ + publish_period < time) {
+      previous_publish_timestamp_ += publish_period;
+      should_publish = true;
+    }
+  } catch (const std::runtime_error&) {
+    // Handle exceptions when the time source changes and initialize publish timestamp
+    previous_publish_timestamp_ = time;
+    should_publish = true;
+  }
+
   if (should_publish) {
     if (enable_odom_nav_msg_ && realtime_odom_nav_publisher_) {
       odom_nav_message_.header.stamp = time;
-      odom_nav_message_.header.frame_id = odom_frame_id_;
-      odom_nav_message_.child_frame_id = base_link_frame_id_;
       odom_nav_message_.pose.pose.position.x = x;
       odom_nav_message_.pose.pose.position.y = y;
       odom_nav_message_.pose.pose.orientation.x = orientation.x();
@@ -182,8 +167,6 @@ controller_interface::return_type SwerveDriveController::update_and_write_comman
     if (enable_odom_tf_msg_ && realtime_odom_tf_publisher_) {
       auto& transform = odom_tf_message_.transforms.front();
       transform.header.stamp = time;
-      transform.header.frame_id = tf_frame_id_;
-      transform.child_frame_id = base_link_frame_id_;
       transform.transform.translation.x = x;
       transform.transform.translation.y = y;
       transform.transform.rotation.x = orientation.x();
@@ -232,8 +215,6 @@ controller_interface::CallbackReturn SwerveDriveController::on_init() {
 
   previous_commands_[0].setZero();
   previous_commands_[1].setZero();
-  p_.setZero();
-  q_.setIdentity();
 
   command_interface_prefix_ = auto_declare<std::string>("command_interface_prefix", "");
   state_interface_prefix_ = auto_declare<std::string>("state_interface_prefix", "");
@@ -345,7 +326,11 @@ controller_interface::CallbackReturn SwerveDriveController::on_configure(
   realtime_odom_nav_publisher_ =
       std::make_shared<realtime_tools::RealtimePublisher<nav_msgs::msg::Odometry>>(odom_nav_pub_);
 
+  odom_nav_message_.header.frame_id = odom_frame_id_;
+  odom_nav_message_.child_frame_id = base_link_frame_id_;
   odom_tf_message_.transforms.resize(1);
+  odom_tf_message_.transforms.front().header.frame_id = tf_frame_id_;
+  odom_tf_message_.transforms.front().child_frame_id = base_link_frame_id_;
 
   return CallbackReturn::SUCCESS;
 }
@@ -356,10 +341,8 @@ controller_interface::CallbackReturn SwerveDriveController::on_activate(
   franka_cartesian_pose_->assign_loaned_state_interfaces(state_interfaces_);
   previous_commands_[0].setZero();
   previous_commands_[1].setZero();
-  // The odometry's start (the open-loop timestamp; the closed-loop pose and time the twist
-  // differences against) is re-seeded on the next update: its clock is the update time, which is
-  // only known once updates run.
   reset_odometry_timestamp_ = true;
+  closed_loop_twist_.reseed();
   return CallbackReturn::SUCCESS;
 }
 
