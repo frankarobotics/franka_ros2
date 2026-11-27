@@ -33,7 +33,11 @@ from launch_ros.utilities import evaluate_parameters, normalize_parameters
 import pytest
 import rclpy
 from rclpy.node import Node as RclpyNode
-from ros2_control_test_helpers import expected_async_params, parse_hardware_components
+from ros2_control_test_helpers import (
+    expected_async_params,
+    get_detected_async_scheduling_policy,
+    parse_hardware_components,
+)
 import yaml
 
 
@@ -276,7 +280,7 @@ def test_franka_launch_default_sync_and_opt_in_async_scheduling(
     assert len(async_real_components) == 1
     assert async_real_components[0].is_async == 'True'
     assert async_real_components[0].async_params == expected_async_params(
-        'self_paced', '96'
+        get_detected_async_scheduling_policy(), '96'
     )
 
     async_fake_context = _build_launch_context(
@@ -331,10 +335,10 @@ def test_example_launch_forwards_is_async_and_thread_priority() -> None:
     assert override_args['is_async'] == 'true'
 
 
-def test_tmrv0_2_launch_default_sync_and_opt_in_self_paced_async(
+def test_tmrv0_2_launch_default_sync_and_opt_in_async_uses_detected_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify tmrv0_2.launch.py defaults to is_async=false and emits self_paced when true."""
+    """Verify tmrv0_2.launch.py defaults to is_async=false and emits detected policy when true."""
     _, module = load_launch_module('franka_bringup', 'tmrv0_2.launch.py')
     launch_description = module.generate_launch_description()
 
@@ -361,7 +365,9 @@ def test_tmrv0_2_launch_default_sync_and_opt_in_self_paced_async(
     )
     assert len(async_components) == 1
     assert async_components[0].is_async == 'True'
-    assert async_components[0].async_params == expected_async_params('self_paced', '95')
+    assert async_components[0].async_params == expected_async_params(
+        get_detected_async_scheduling_policy(), '95'
+    )
 
 
 def _load_controller_manager_yaml_params(yaml_path: str) -> dict[str, object]:

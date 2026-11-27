@@ -32,6 +32,7 @@ from ros2_control_test_helpers import (
     expected_async_params,
     get_arm_components,
     get_bringup_wrapper,
+    get_detected_async_scheduling_policy,
     get_gpio_command_interfaces,
     get_gpio_indices,
     parse_hardware_components,
@@ -92,12 +93,12 @@ class TestFr3DuoHardwareTopology:
 
     @pytest.mark.parametrize(
         'use_fake_hardware,expected_policy',
-        [('false', 'self_paced'), ('true', 'detached')],
+        [('false', get_detected_async_scheduling_policy()), ('true', 'detached')],
     )
     def test_async_arms_scheduling_policy_by_hardware_backend(
         self, use_fake_hardware: str, expected_policy: str
     ):
-        """Real fr3_duo arms use self_paced async scheduling; fake arms use detached."""
+        """Real fr3_duo arms use the detected default async scheduling; fake arms use detached."""
         components = load_fr3_duo(
             use_fake_hardware=use_fake_hardware,
             is_async='true',

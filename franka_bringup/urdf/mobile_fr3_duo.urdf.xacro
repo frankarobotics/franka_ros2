@@ -23,7 +23,7 @@
   <xacro:arg name="fake_sensor_commands" default="false"/>
   <xacro:arg name="is_async" default="false"/>
   <xacro:arg name="thread_priority" default="98"/>
-  <xacro:property name="async_scheduling_policy" value="${'detached' if '$(arg use_fake_hardware)'.lower() in ('true', '1') else 'self_paced'}"/>
+  <xacro:property name="async_scheduling_policy" value="${'detached' if '$(arg use_fake_hardware)'.lower() in ('true', '1') else franka_default_async_scheduling_policy}"/>
 
   <!-- Arm prefixes (hardcoded as in mobile_fr3_duo_v0_2.xacro) -->
   <xacro:property name="arm_prefixes_list" value="${['left','right']}"/>

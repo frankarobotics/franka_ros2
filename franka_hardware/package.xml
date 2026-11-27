@@ -16,7 +16,7 @@
   <depend>franka_msgs</depend>
   <depend>hardware_interface</depend>
   <depend>pluginlib</depend>
-  <depend version_gte="3.15.0">realtime_tools</depend>
+  <depend version_gte="3.6.0">realtime_tools</depend>
 
   <exec_depend>xacro</exec_depend>
 

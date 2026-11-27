@@ -3,21 +3,21 @@ Changelog for package franka_ros2
 
 UNRELEASED
 ----------
-Requires libfranka >= 0.20.4, franka_description >= 2.9.0, and realtime_tools >= 3.15.0, requires ROS 2 Jazzy
+Requires libfranka >= 0.20.4 and franka_description >= 2.9.0, requires ROS 2 Jazzy (realtime_tools >= 3.15.0 recommended for ``self_paced`` async scheduling; falls back to ``detached`` otherwise)
 
-* feat: Default async real-hardware macros (FR3 Duo, Mobile FR3 Duo) to ``self_paced``, Gazebo/fake async to ``detached`` (skipping overruns), and sync real hardware to ``expect_blocking_read_write``.
+* feat: Default async real-hardware macros (FR3, FR3 Duo, TMR, Mobile FR3 Duo) to ``self_paced`` (automatically falling back to ``detached`` when built against ``realtime_tools < 3.15.0`` or a ``hardware_interface`` without ``self_paced``), Gazebo/fake async to ``detached`` (skipping overruns), and sync real hardware to ``expect_blocking_read_write``.
 * refactor: Migrate ``FrankaHardwareInterface`` off deprecated ``Handle`` export API. Joint state
   interfaces are now exported from the URDF declarations rather than unconditionally: on real TMR
   hardware, ``tmrv0_2_joint_{0,1,2,3}/effort`` are no longer exported, custom URDFs omitting a
   joint state interface no longer export it, and declaring an unsupported joint state or command
-  interface fails ``on_init()`` (`PRCUN-7230 <https://franka.atlassian.net/browse/PRCUN-7230>`_).
+  interface fails ``on_init()``.
 * fix: ``franka_hardware`` restores the caller's thread scheduling after ``franka::Robot``
   construction.
 * fix: ``franka_hardware`` fixes a ros2_control_node crash on shutdown (introspection registries
   stay alive).
 * feat: ``joint_impedance_with_ik_example_controller.launch.py`` accepts ``robot_ips`` to override
   the config file.
-* build: incldue zenoh-c/zenoh-cpp 1.10.1 and FlatBuffers 24.3.25 into the Docker image for
+* build: include zenoh-c/zenoh-cpp 1.10.1 and FlatBuffers 24.3.25 into the Docker image for
   libfranka >= 0.22.
 * build: fix mobile_fr3_duo_trajectory_controller deps.
 * fix: ``gripper_example_controller`` stops submitting new goals and no longer throws ``std::future_error`` or blocks when deactivated.

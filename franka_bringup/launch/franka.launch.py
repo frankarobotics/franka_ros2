@@ -22,7 +22,9 @@
 # use_fake_hardware: Use fake hardware (default: 'false')
 # fake_sensor_commands: Fake sensor commands (default: 'false')
 # is_async: Run hardware interface in an async thread (self_paced on real
-#           hardware, detached on fake hardware) (default: 'false')
+#           hardware when built with realtime_tools >= 3.15.0 and a
+#           compatible hardware_interface, falling back to detached
+#           otherwise; detached on fake hardware) (default: 'false')
 # thread_priority: Real-time scheduler priority for the async hardware
 #                  thread (default: '98')
 # joint_state_rate: Rate for joint state publishing in Hz (default: '30')
@@ -280,7 +282,10 @@ def generate_launch_description():
             default_value='false',
             description=(
                 'Run hardware interface in an async thread '
-                '(self_paced on real hardware, detached on fake hardware)'
+                '(self_paced on real hardware when built with '
+                'realtime_tools >= 3.15.0 and a compatible '
+                'hardware_interface, falling back to detached otherwise; '
+                'detached on fake hardware)'
             ),
         ),
         DeclareLaunchArgument(

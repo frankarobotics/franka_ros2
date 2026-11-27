@@ -29,6 +29,7 @@ from ament_index_python.packages import get_package_share_directory
 import pytest
 
 import xacro
+import yaml
 
 MOVEIT_URDF = 'mobile_fr3_duo_v0_2.moveit.urdf.xacro'
 
@@ -94,7 +95,7 @@ CASES = {
 
 @pytest.mark.parametrize('mappings', CASES.values(), ids=CASES.keys())
 def test_expansion_well_formed(mappings: dict):
-    """xacro expansion succeeds and emits parseable, non-empty XML."""
+    """Xacro expansion succeeds and emits parseable, non-empty XML."""
     urdf = expand(mappings)
     assert len(urdf) > 0
     ElementTree.fromstring(urdf)
@@ -123,7 +124,7 @@ def test_expansion_gz_effort_false():
 
 
 def test_expansion_gz_effort_true():
-    """Gazebo with effort: one FrankaGazeboHardwareInterface block, gz system, effort interfaces."""
+    """Gazebo with effort: FrankaGazeboHardwareInterface block, gz system, effort interfaces."""
     urdf = expand(CASES['gz_effort_true'])
     assert hardware_plugins(urdf) == [FRANKA_GRAVITY_COMP_PLUGIN]
     assert has_gz_system(urdf)
@@ -148,10 +149,31 @@ def test_effort_iff_gazebo_effort(case: str, expect_effort: bool):
     assert has_effort_command(expand(CASES[case])) == expect_effort
 
 
+def detected_async_scheduling_policy() -> str:
+    """
+    Read the build-detected default async scheduling policy from franka_hardware.
+
+    Keep in sync with franka_bringup/test/ros2_control_test_helpers.py:
+    get_detected_async_scheduling_policy().
+    """
+    defaults_path = path.join(
+        get_package_share_directory('franka_hardware'),
+        'ros2_control',
+        'async_scheduling_defaults.yaml',
+    )
+    with open(defaults_path, 'r', encoding='utf-8') as defaults_file:
+        defaults = yaml.safe_load(defaults_file) or {}
+    policy = defaults.get('default_async_scheduling_policy')
+    assert policy in {'self_paced', 'detached'}, (
+        f'Unexpected default_async_scheduling_policy {policy!r} in {defaults_path}'
+    )
+    return policy
+
+
 @pytest.mark.parametrize(
     'case, expected_policy, expected_count',
     [
-        ('real', 'self_paced', 3),
+        ('real', detected_async_scheduling_policy(), 3),
         ('fake', 'detached', 3),
         ('gz_effort_false', 'detached', 1),
         ('gz_effort_true', 'detached', 1),
@@ -160,7 +182,7 @@ def test_effort_iff_gazebo_effort(case: str, expect_effort: bool):
 def test_async_scheduling_policy_by_backend(
     case: str, expected_policy: str, expected_count: int
 ):
-    """Real hardware blocks use self_paced; fake hardware and Gazebo use detached."""
+    """Real hardware blocks use the detected default; fake hardware and Gazebo use detached."""
     blocks = async_blocks(expand(CASES[case]))
     assert len(blocks) == expected_count
     for attrs in blocks:
