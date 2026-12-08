@@ -1,11 +1,15 @@
 Changelog for package franka_ros2
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-UNRELEASED
-----------
+v3.6.2 (2026-12-08)
+-------------------
 Requires libfranka >= 0.20.4 and franka_description >= 2.9.0, requires ROS 2 Jazzy (realtime_tools >= 3.15.0 recommended for ``self_paced`` async scheduling; falls back to ``detached`` otherwise)
 
 * feat: Default async real-hardware macros (FR3, FR3 Duo, TMR, Mobile FR3 Duo) to ``self_paced`` (automatically falling back to ``detached`` when built against ``realtime_tools < 3.15.0`` or a ``hardware_interface`` without ``self_paced``), Gazebo/fake async to ``detached`` (skipping overruns), and sync real hardware to ``expect_blocking_read_write``.
+* fix: disable async ``print_warnings`` in ``franka_hardware`` xacros to keep per-cycle
+  missed/catch-up warning logging off the controller-manager RT thread while keeping
+  ``self_paced`` 100 us CPU protection active (overruns remain visible in hardware periodicity
+  statistics).
 * refactor: Migrate ``FrankaHardwareInterface`` off deprecated ``Handle`` export API. Joint state
   interfaces are now exported from the URDF declarations rather than unconditionally: on real TMR
   hardware, ``tmrv0_2_joint_{0,1,2,3}/effort`` are no longer exported, custom URDFs omitting a
