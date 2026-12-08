@@ -19,7 +19,8 @@
     <ros2_control name="${arm_prefix}FrankaHardwareInterface" type="system" is_async="${is_async}">
       <xacro:if value="${is_async}">
         <properties>
-          <async scheduling_policy="${_effective_scheduling_policy}" print_warnings="true" thread_priority="${thread_priority}"/>
+          <!-- print_warnings="false" avoids RT-thread logging on benign single-cycle UDP catch-up while keeping self_paced's 100 us CPU-protection sleep active. -->
+          <async scheduling_policy="${_effective_scheduling_policy}" print_warnings="false" thread_priority="${thread_priority}"/>
         </properties>
       </xacro:if>
       <hardware>

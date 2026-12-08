@@ -110,4 +110,6 @@ class TestGazeboAsyncScheduling:
         components = parse_hardware_components(doc.toxml())
         assert len(components) == 1
         assert components[0].is_async == 'True'
-        assert components[0].async_params == expected_async_params('detached', '97')
+        assert components[0].async_params == expected_async_params(
+            'detached', '97', print_warnings='true'
+        )

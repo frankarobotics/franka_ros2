@@ -259,10 +259,12 @@ def get_detected_async_scheduling_policy() -> str:
     return policy
 
 
-def expected_async_params(policy: str, priority: str = '98') -> dict[str, str]:
+def expected_async_params(
+    policy: str, priority: str = '98', print_warnings: str = 'false'
+) -> dict[str, str]:
     """Return the expected <properties>/<async> attributes for an async component."""
     return {
         'scheduling_policy': policy,
-        'print_warnings': 'true',
+        'print_warnings': print_warnings,
         'thread_priority': priority,
     }

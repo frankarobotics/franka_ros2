@@ -171,16 +171,19 @@ def detected_async_scheduling_policy() -> str:
 
 
 @pytest.mark.parametrize(
-    'case, expected_policy, expected_count',
+    'case, expected_policy, expected_count, expected_print_warnings',
     [
-        ('real', detected_async_scheduling_policy(), 3),
-        ('fake', 'detached', 3),
-        ('gz_effort_false', 'detached', 1),
-        ('gz_effort_true', 'detached', 1),
+        ('real', detected_async_scheduling_policy(), 3, 'false'),
+        ('fake', 'detached', 3, 'false'),
+        ('gz_effort_false', 'detached', 1, 'true'),
+        ('gz_effort_true', 'detached', 1, 'true'),
     ],
 )
 def test_async_scheduling_policy_by_backend(
-    case: str, expected_policy: str, expected_count: int
+    case: str,
+    expected_policy: str,
+    expected_count: int,
+    expected_print_warnings: str,
 ):
     """Real hardware blocks use the detected default; fake hardware and Gazebo use detached."""
     blocks = async_blocks(expand(CASES[case]))
@@ -188,6 +191,6 @@ def test_async_scheduling_policy_by_backend(
     for attrs in blocks:
         assert attrs == {
             'scheduling_policy': expected_policy,
-            'print_warnings': 'true',
+            'print_warnings': expected_print_warnings,
             'thread_priority': '98',
         }
