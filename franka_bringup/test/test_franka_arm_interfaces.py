@@ -27,6 +27,7 @@ from ros2_control_test_helpers import (
     expand_wrapper_urdf,
     expected_async_params,
     get_bringup_wrapper,
+    get_detected_async_scheduling_policy,
     get_gazebo_bringup_wrapper,
     get_gpio_command_interfaces,
     get_gpio_indices,
@@ -212,7 +213,7 @@ class TestFrankaArmEffortGating:
 
 
 class TestFrankaArmAsyncScheduling:
-    """Async xacros emit self_paced for real hardware and detached for fake hardware."""
+    """Async xacros emit the build-detected default for real hardware and detached for fake."""
 
     def test_sync_default_omits_async_properties(self):
         """With default is_async=false, no <async> properties element is emitted."""
@@ -223,12 +224,12 @@ class TestFrankaArmAsyncScheduling:
 
     @pytest.mark.parametrize(
         'use_fake_hardware,expected_policy',
-        [('false', 'self_paced'), ('true', 'detached')],
+        [('false', get_detected_async_scheduling_policy()), ('true', 'detached')],
     )
     def test_async_scheduling_policy_by_hardware_backend(
         self, use_fake_hardware: str, expected_policy: str
     ):
-        """Real hardware uses self_paced; fake hardware uses detached."""
+        """Real hardware uses the detected default policy; fake hardware uses detached."""
         components = load_franka_arm(
             'fr3',
             robot_ip='192.168.1.1',
@@ -269,6 +270,52 @@ class TestFrankaArmAsyncScheduling:
         assert len(components) == 1
         assert components[0].is_async == 'True'
         assert components[0].async_params == expected_async_params('detached', '97')
+
+    def test_macro_default_scheduling_policy_uses_detected_default(self):
+        """Omitting scheduling_policy on franka_arm_ros2_control uses the build-detected policy."""
+        snippet = """<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="test">
+  <xacro:include filename="$(find franka_hardware)/ros2_control/franka_arm.ros2_control.xacro"/>
+  <xacro:franka_arm_ros2_control
+      robot_type="fr3"
+      is_async="true"
+      thread_priority="97">
+    <hardware_plugin>
+      <plugin>franka_hardware/FrankaHardwareInterface</plugin>
+    </hardware_plugin>
+  </xacro:franka_arm_ros2_control>
+</robot>
+"""
+        doc = xacro.parse(snippet)
+        xacro.process_doc(doc)
+        components = parse_hardware_components(doc.toxml())
+        assert len(components) == 1
+        assert components[0].is_async == 'True'
+        assert components[0].async_params == expected_async_params(
+            get_detected_async_scheduling_policy(), '97'
+        )
+
+    def test_async_scheduling_policy_falls_back_to_detached(self, monkeypatch):
+        """Real hardware falls back to detached when async_scheduling_defaults.yaml says so."""
+        real_load_yaml = xacro._global_symbols['xacro']['load_yaml']
+
+        def load_yaml_detached(filename):
+            if str(filename).endswith('async_scheduling_defaults.yaml'):
+                return {'default_async_scheduling_policy': 'detached'}
+            return real_load_yaml(filename)
+
+        # xacro binds load_yaml into _global_symbols['xacro'] at import time, so patch it there.
+        monkeypatch.setitem(xacro._global_symbols['xacro'], 'load_yaml', load_yaml_detached)
+        components = load_franka_arm(
+            'fr3',
+            robot_ip='192.168.1.1',
+            use_fake_hardware='false',
+            is_async='true',
+            thread_priority='98',
+        )
+        assert len(components) == 1
+        assert components[0].is_async == 'True'
+        assert components[0].async_params == expected_async_params('detached', '98')
 
 
 if __name__ == '__main__':

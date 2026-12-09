@@ -28,6 +28,58 @@ find_package(Franka 0.19.0 REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(realtime_tools REQUIRED)
 
+set(_franka_hw_if_lib "")
+if(TARGET hardware_interface::hardware_interface)
+  foreach(_cfg RELEASE RELWITHDEBINFO DEBUG NOCONFIG "")
+    if(_cfg STREQUAL "")
+      set(_prop IMPORTED_LOCATION)
+    else()
+      set(_prop "IMPORTED_LOCATION_${_cfg}")
+    endif()
+    get_target_property(_candidate hardware_interface::hardware_interface ${_prop})
+    if(_candidate AND EXISTS "${_candidate}")
+      set(_franka_hw_if_lib "${_candidate}")
+      break()
+    endif()
+  endforeach()
+endif()
+if(NOT _franka_hw_if_lib)
+  find_library(_franka_hw_if_lib_found
+    NAMES hardware_interface
+    HINTS "${hardware_interface_DIR}/../../../lib"
+    NO_DEFAULT_PATH
+  )
+  if(_franka_hw_if_lib_found)
+    set(_franka_hw_if_lib "${_franka_hw_if_lib_found}")
+  endif()
+endif()
+
+set(_franka_hw_if_self_paced_hits "")
+if(_franka_hw_if_lib AND EXISTS "${_franka_hw_if_lib}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_franka_hw_if_lib}")
+  file(STRINGS "${_franka_hw_if_lib}" _franka_hw_if_self_paced_hits
+    REGEX "self_paced"
+    LIMIT_COUNT 1
+  )
+endif()
+
+if(realtime_tools_VERSION VERSION_GREATER_EQUAL "3.15.0" AND _franka_hw_if_self_paced_hits)
+  set(FRANKA_DEFAULT_ASYNC_SCHEDULING_POLICY "self_paced")
+else()
+  set(FRANKA_DEFAULT_ASYNC_SCHEDULING_POLICY "detached")
+  message(WARNING
+    "realtime_tools >= 3.15.0 and a hardware_interface built against it were not detected "
+    "(found realtime_tools ${realtime_tools_VERSION}, lib=${_franka_hw_if_lib}). "
+    "Defaulting async ros2_control scheduling_policy to 'detached'. "
+    "For 'self_paced' async scheduling on real hardware, run "
+    "'vcs import src < src/dependency.repos --recursive' and rebuild."
+  )
+endif()
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/async_scheduling_defaults.yaml"
+  "default_async_scheduling_policy: \"${FRANKA_DEFAULT_ASYNC_SCHEDULING_POLICY}\"\n"
+)
+
 add_library(franka_hardware SHARED
         src/franka_action_server.cpp
         src/franka_executor.cpp
@@ -70,6 +122,10 @@ install(
 )
 install(
         DIRECTORY ros2_control/
+        DESTINATION share/${PROJECT_NAME}/ros2_control
+)
+install(
+        FILES "${CMAKE_CURRENT_BINARY_DIR}/async_scheduling_defaults.yaml"
         DESTINATION share/${PROJECT_NAME}/ros2_control
 )
 

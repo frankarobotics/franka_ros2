@@ -28,6 +28,7 @@ from xml.etree import ElementTree
 from ament_index_python.packages import get_package_share_directory
 
 import xacro
+import yaml
 
 
 # ---------------------------------------------------------------------------
@@ -237,10 +238,33 @@ def get_all_registered_joint_names(components: list[HardwareComponentInfo]) -> s
     return {j.name for c in components for j in c.joints}
 
 
-def expected_async_params(policy: str, priority: str = '98') -> dict[str, str]:
+def get_detected_async_scheduling_policy() -> str:
+    """
+    Read the build-detected default async scheduling policy from franka_hardware.
+
+    Keep in sync with franka_mobile_fr3_duo_moveit_config/test/test_moveit_urdf_expansion.py:
+    detected_async_scheduling_policy().
+    """
+    defaults_path = path.join(
+        get_package_share_directory('franka_hardware'),
+        'ros2_control',
+        'async_scheduling_defaults.yaml',
+    )
+    with open(defaults_path, 'r', encoding='utf-8') as defaults_file:
+        defaults = yaml.safe_load(defaults_file) or {}
+    policy = defaults.get('default_async_scheduling_policy')
+    assert policy in {'self_paced', 'detached'}, (
+        f'Unexpected default_async_scheduling_policy {policy!r} in {defaults_path}'
+    )
+    return policy
+
+
+def expected_async_params(
+    policy: str, priority: str = '98', print_warnings: str = 'false'
+) -> dict[str, str]:
     """Return the expected <properties>/<async> attributes for an async component."""
     return {
         'scheduling_policy': policy,
-        'print_warnings': 'true',
+        'print_warnings': print_warnings,
         'thread_priority': priority,
     }

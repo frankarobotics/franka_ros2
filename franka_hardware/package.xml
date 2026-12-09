@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>franka_hardware</name>
-  <version>3.6.1</version>
+  <version>3.6.2</version>
   <description>franka_hardware provides hardware interfaces for using Franka Robotics research robots with ros2_control</description>
   <maintainer email="support@franka.de">Franka Robotics GmbH</maintainer>
   <license>Apache 2.0</license>
@@ -16,7 +16,7 @@
   <depend>franka_msgs</depend>
   <depend>hardware_interface</depend>
   <depend>pluginlib</depend>
-  <depend version_gte="3.15.0">realtime_tools</depend>
+  <depend version_gte="3.6.0">realtime_tools</depend>
 
   <exec_depend>xacro</exec_depend>
 

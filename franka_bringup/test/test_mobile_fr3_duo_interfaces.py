@@ -35,6 +35,7 @@ from ros2_control_test_helpers import (
     get_arm_components,
     get_bringup_wrapper,
     get_components_by_name,
+    get_detected_async_scheduling_policy,
     get_gazebo_bringup_wrapper,
     get_gpio_command_interfaces,
     get_gpio_indices,
@@ -92,12 +93,12 @@ class TestMobileHardwareTopology:
 
     @pytest.mark.parametrize(
         'use_fake_hardware,expected_policy',
-        [('false', 'self_paced'), ('true', 'detached')],
+        [('false', get_detected_async_scheduling_policy()), ('true', 'detached')],
     )
     def test_async_components_scheduling_policy_by_hardware_backend(
         self, use_fake_hardware: str, expected_policy: str
     ):
-        """Real TMR base and arms use self_paced async scheduling; fake uses detached."""
+        """Real TMR base and arms use the detected default async policy; fake uses detached."""
         components = load_mobile_fr3_duo(
             use_fake_hardware=use_fake_hardware,
             is_async='true',
@@ -110,12 +111,12 @@ class TestMobileHardwareTopology:
 
     @pytest.mark.parametrize(
         'use_fake_hardware,expected_policy',
-        [('false', 'self_paced'), ('true', 'detached')],
+        [('false', get_detected_async_scheduling_policy()), ('true', 'detached')],
     )
     def test_standalone_tmr_async_scheduling_policy_by_hardware_backend(
         self, use_fake_hardware: str, expected_policy: str
     ):
-        """Standalone tmrv0_2.urdf.xacro uses self_paced on real and detached on fake."""
+        """Standalone tmrv0_2.urdf.xacro uses the detected default on real and detached on fake."""
         urdf = expand_wrapper_urdf(
             get_bringup_wrapper('tmrv0_2.urdf.xacro'),
             mappings={

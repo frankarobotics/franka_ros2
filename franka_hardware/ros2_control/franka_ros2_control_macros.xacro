@@ -1,6 +1,10 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
+  <!-- Default async scheduling_policy for real hardware, resolved at build time by franka_hardware. -->
+  <xacro:property name="franka_default_async_scheduling_policy"
+    value="${xacro.load_yaml('$(find franka_hardware)/ros2_control/async_scheduling_defaults.yaml')['default_async_scheduling_policy']}"/>
+
   <!-- Configure a single Franka arm joint with position/velocity/conditional-effort commands -->
   <xacro:macro name="configure_arm_joint" params="joint_name initial_position include_effort_command:=1">
     <joint name="${joint_name}">

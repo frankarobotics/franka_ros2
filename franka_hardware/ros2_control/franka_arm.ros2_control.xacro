@@ -3,7 +3,7 @@
 
   <xacro:include filename="$(find franka_hardware)/ros2_control/franka_ros2_control_macros.xacro"/>
 
-  <!-- scheduling_policy defaults to self_paced for blocking real hardware; non-blocking mock/Gazebo plugins must pass detached. -->
+  <!-- scheduling_policy defaults to franka_default_async_scheduling_policy (self_paced when supported, detached otherwise) for blocking real hardware; non-blocking mock/Gazebo plugins must pass detached. -->
   <xacro:macro name="franka_arm_ros2_control"
     params="robot_type
                  include_effort_command:=true
@@ -11,13 +11,16 @@
                  arm_prefix:=''
                  is_async:=false
                  thread_priority:=98
-                 scheduling_policy:='self_paced'
+                 scheduling_policy:=''
                  **hardware_plugin">
+    <xacro:property name="_effective_scheduling_policy"
+      value="${scheduling_policy if scheduling_policy else franka_default_async_scheduling_policy}"/>
 
     <ros2_control name="${arm_prefix}FrankaHardwareInterface" type="system" is_async="${is_async}">
       <xacro:if value="${is_async}">
         <properties>
-          <async scheduling_policy="${scheduling_policy}" print_warnings="true" thread_priority="${thread_priority}"/>
+          <!-- print_warnings="false" avoids RT-thread logging on benign single-cycle UDP catch-up while keeping self_paced's 100 us CPU-protection sleep active. -->
+          <async scheduling_policy="${_effective_scheduling_policy}" print_warnings="false" thread_priority="${thread_priority}"/>
         </properties>
       </xacro:if>
       <hardware>

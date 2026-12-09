@@ -94,7 +94,9 @@ or load and start a different one:
       - bool
       - ``false``
       - Run the hardware interface in an async thread (``self_paced`` on real
-        hardware, ``detached`` on fake hardware). When ``is_async`` and
+        hardware when built with ``realtime_tools >= 3.15.0`` and a compatible
+        ``hardware_interface``, falling back to ``detached`` otherwise;
+        ``detached`` on fake hardware). When ``is_async`` and
         ``use_fake_hardware`` are both ``false``, ``controller_manager`` runs
         with ``hardware_synchronization.expect_blocking_read_write: true`` so
         ``FrankaHardwareInterface::read()`` paces the 1 kHz loop directly.
