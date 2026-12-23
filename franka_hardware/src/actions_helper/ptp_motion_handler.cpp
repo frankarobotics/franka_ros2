@@ -94,6 +94,12 @@ auto PTPMotionHandler::executeMotion(const std::vector<double>& goal_joint_confi
     feedback_futures_.clear();
   }
 
+  {
+    // getFeedback() can run before the new motion has written any: never show it the last motion's
+    std::lock_guard<std::mutex> lock(control_mutex_);
+    last_feedback_ = {};
+  }
+
   auto new_motion_id = std::to_string(++motion_id_);
 
   feedback_futures_[new_motion_id] = std::async(
