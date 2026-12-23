@@ -1,6 +1,12 @@
 Changelog for package franka_ros2
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+UNRELEASED
+----------
+Requires libfranka >= 0.20.4 and franka_description >= 2.9.0 requires ROS 2 Jazzy
+
+* fix: ``franka_hardware`` keeps its interface claims when a command mode switch fails.
+
 v3.6.2 (2026-12-08)
 -------------------
 Requires libfranka >= 0.20.4 and franka_description >= 2.9.0, requires ROS 2 Jazzy (realtime_tools >= 3.15.0 recommended for ``self_paced`` async scheduling; falls back to ``detached`` otherwise)

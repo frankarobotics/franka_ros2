@@ -666,12 +666,35 @@ ControlInterface FrankaHardwareInterface::getActiveMode() const {
 }
 
 hardware_interface::return_type FrankaHardwareInterface::perform_command_mode_switch(
-    const std::vector<std::string>& /*start_interfaces*/,
-    const std::vector<std::string>& /*stop_interfaces*/) {
+    const std::vector<std::string>& start_interfaces,
+    const std::vector<std::string>& stop_interfaces) {
   // Held across the blocking libfranka calls on purpose: a concurrent readOnce() races
   // stopRobot(). Do not release it; read() and write() skip instead.
   std::lock_guard<realtime_tools::prio_inherit_mutex> lock(control_mutex_);
 
+  auto swap_claims = [this](std::vector<bool>& claims) {
+    for (size_t i = 0; i < claims.size(); ++i) {
+      const bool claim = claims[i];
+      claims[i] = command_interfaces_info_[i].claim_flag;
+      command_interfaces_info_[i].claim_flag = claim;
+    }
+  };
+  auto claims = claimsAfterSwitch(start_interfaces, stop_interfaces);
+  swap_claims(claims);
+  // A switch that fails must leave the claims as they were: its controllers are not started
+  try {
+    const auto result = startClaimedMode();
+    if (result != hardware_interface::return_type::OK) {
+      swap_claims(claims);
+    }
+    return result;
+  } catch (...) {
+    swap_claims(claims);
+    throw;
+  }
+}
+
+hardware_interface::return_type FrankaHardwareInterface::startClaimedMode() {
   if (elbow_command_interface_claimed_ &&
       !(velocity_cartesian_interface_claimed_ || pose_cartesian_interface_claimed_)) {
     RCLCPP_FATAL(logger_, "Elbow cannot be commanded without cartesian velocity or pose interface");
@@ -752,6 +775,22 @@ hardware_interface::return_type FrankaHardwareInterface::perform_command_mode_sw
 hardware_interface::return_type FrankaHardwareInterface::prepare_command_mode_switch(
     const std::vector<std::string>& start_interfaces,
     const std::vector<std::string>& stop_interfaces) {
+  // Check if the number of start and stop interfaces is valid
+  if (start_interfaces.size() == max_number_start_interfaces) {
+    RCLCPP_FATAL(logger_,
+                 "Invalid number of start interface. Do you return empty array in your controllers "
+                 "command_interface_configuration?");
+    return hardware_interface::return_type::ERROR;
+  }
+
+  // Only a check: the claims change in perform_command_mode_switch(), once the switch is made
+  std::ignore = claimsAfterSwitch(start_interfaces, stop_interfaces);
+  return hardware_interface::return_type::OK;
+}
+
+std::vector<bool> FrankaHardwareInterface::claimsAfterSwitch(
+    const std::vector<std::string>& start_interfaces,
+    const std::vector<std::string>& stop_interfaces) const {
   auto contains_interface_type = [this](const std::string& interface,
                                         const std::string& interface_type) {
     // Check if we export this exact interface AND it matches the requested type
@@ -766,14 +805,6 @@ hardware_interface::return_type FrankaHardwareInterface::prepare_command_mode_sw
     return false;
   };
 
-  // Check if the number of start and stop interfaces is valid
-  if (start_interfaces.size() == max_number_start_interfaces) {
-    RCLCPP_FATAL(logger_,
-                 "Invalid number of start interface. Do you return empty array in your controllers "
-                 "command_interface_configuration?");
-    return hardware_interface::return_type::ERROR;
-  }
-
   auto generate_error_message = [this](const std::string& start_stop_command,
                                        const std::string& interface_name,
                                        size_t actual_interface_size,
@@ -786,7 +817,9 @@ hardware_interface::return_type FrankaHardwareInterface::prepare_command_mode_sw
     throw std::invalid_argument(error_message);
   };
 
+  std::vector<bool> claims;
   for (const auto& interface : command_interfaces_info_) {
+    bool claim = interface.claim_flag;
     size_t num_stop_interface =
         std::count_if(stop_interfaces.begin(), stop_interfaces.end(),
                       [contains_interface_type, &interface](const std::string& interface_given) {
@@ -799,19 +832,20 @@ hardware_interface::return_type FrankaHardwareInterface::prepare_command_mode_sw
                       });
 
     if (num_stop_interface == interface.size) {
-      interface.claim_flag = false;
+      claim = false;
     } else if (num_stop_interface != 0U) {
       generate_error_message("stop", interface.interface_type, num_stop_interface, interface.size);
     }
     if (num_start_interface == interface.size) {
-      interface.claim_flag = true;
+      claim = true;
     } else if (num_start_interface != 0U) {
       generate_error_message("start", interface.interface_type, num_start_interface,
                              interface.size);
     }
+    claims.push_back(claim);
   }
 
-  return hardware_interface::return_type::OK;
+  return claims;
 }
 }  // namespace franka_hardware
 
