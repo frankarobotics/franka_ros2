@@ -51,6 +51,9 @@ class ActionServer : public rclcpp::Node {
       error_recovery_action_server_;
   rclcpp_action::Server<franka_msgs::action::PTPMotion>::SharedPtr ptp_motion_action_server_;
 
+  rclcpp::CallbackGroup::SharedPtr ptp_motion_callback_group_;
+  std::atomic<bool> ptp_motion_running_{false};
+
   std::mutex motion_id_mutex_;
 
   /**

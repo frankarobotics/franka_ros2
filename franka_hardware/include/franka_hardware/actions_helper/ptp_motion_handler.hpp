@@ -64,6 +64,12 @@ class PTPMotionHandler {
       -> franka::AsyncPositionControlHandler::TargetFeedback;
 
   /**
+   * Makes the running motion stop where the robot is. The motion then ends as if it had reached its
+   * target.
+   */
+  auto stopMotion() -> void;
+
+  /**
    * Cancels the currently running motion.
    */
   auto cancelMotion() -> void;
@@ -74,6 +80,7 @@ class PTPMotionHandler {
   std::shared_ptr<franka::AsyncPositionControlHandler> position_control_handler_;
   size_t motion_id_ = 0;
   std::atomic<bool> running_ = true;
+  std::atomic<bool> stop_requested_ = false;
   std::map<std::string, std::future<franka::AsyncPositionControlHandler::TargetFeedback>>
       feedback_futures_;
 

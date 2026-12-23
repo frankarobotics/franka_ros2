@@ -95,6 +95,7 @@ auto PTPMotionHandler::executeMotion(const std::vector<double>& goal_joint_confi
   }
 
   auto new_motion_id = std::to_string(++motion_id_);
+  stop_requested_ = false;
 
   feedback_futures_[new_motion_id] = std::async(
       std::launch::async, [this, robot_ptr = franka_hardware_robot_,
@@ -109,8 +110,19 @@ auto PTPMotionHandler::executeMotion(const std::vector<double>& goal_joint_confi
           return feedback;
         }
 
+        auto stop_target =
+            std::optional<franka::AsyncPositionControlHandler::JointPositionTarget>{};
         while (running_ && handler_ptr != nullptr) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+          if (stop_requested_) {
+            // stopControl() must wait until the robot stands: libfranka reports a motion that is
+            // finished while the robot moves as an error. So send the robot to where it is first.
+            if (!stop_target.has_value()) {
+              stop_target = {.joint_positions = robot_ptr->getCurrentState().q_d};
+            }
+            handler_ptr->setJointPositionTarget(stop_target.value());
+          }
 
           auto target_feedback = handler_ptr->getTargetFeedback(robot_ptr->getCurrentState());
 
@@ -137,6 +149,10 @@ auto PTPMotionHandler::executeMotion(const std::vector<double>& goal_joint_confi
       });
 
   return {new_motion_id, target_feedback};
+}
+
+auto PTPMotionHandler::stopMotion() -> void {
+  stop_requested_ = true;
 }
 
 auto PTPMotionHandler::cancelMotion() -> void {
