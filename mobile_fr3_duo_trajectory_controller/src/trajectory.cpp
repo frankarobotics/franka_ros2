@@ -66,7 +66,9 @@ void Trajectory::set_point_before_trajectory_msg(
 
 void Trajectory::update(std::shared_ptr<trajectory_msgs::msg::JointTrajectory> joint_trajectory) {
   trajectory_msg_ = joint_trajectory;
-  trajectory_start_time_ = static_cast<rclcpp::Time>(joint_trajectory->header.stamp);
+  if (joint_trajectory) {
+    trajectory_start_time_ = static_cast<rclcpp::Time>(joint_trajectory->header.stamp);
+  }
   sampled_already_ = false;
   last_sample_idx_ = 0;
 }
