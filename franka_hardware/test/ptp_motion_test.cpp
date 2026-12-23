@@ -89,7 +89,7 @@ class PTPMotionTests : public ::testing::Test {
     auto robot_state = franka::RobotState{};
     auto expected_optional = std::optional<std::vector<double>>(maximum_joint_velocities);
     EXPECT_CALL(*mock_robot, getCurrentState())
-        .WillRepeatedly(::testing::Invoke([&robot_state]() { return robot_state; }));
+        .WillRepeatedly(::testing::Invoke([robot_state]() { return robot_state; }));
     EXPECT_CALL(*mock_libfranka_robot,
                 startAsyncJointPositionControl(::testing::_, ::testing::Eq(expected_optional)))
         .WillOnce(::testing::Return(::testing::ByMove(std::move(mock_active_control))));
@@ -228,4 +228,23 @@ TEST_F(PTPMotionTests, givenValidMotion_whenCancelMotion_thenMotionIsCancelled) 
 
   auto feedback = ptp_motion_handler->getFeedback(new_motion_id);
   ASSERT_NE(feedback.status, franka::TargetStatus::kExecuting);
+}
+
+TEST_F(PTPMotionTests, givenLastMotionAborted_whenStartNewPTPMotion_thenOldAbortIsNotReported) {
+  auto stopped_motion_id = startNewMotion();
+  default_robot_state.robot_mode = franka::RobotMode::kUserStopped;
+  EXPECT_CALL(*mock_robot, getCurrentState())
+      .WillRepeatedly(::testing::Invoke([this]() { return default_robot_state; }));
+  size_t counter = 0;
+  while (ptp_motion_handler->getFeedback(stopped_motion_id).status !=
+         franka::TargetStatus::kAborted) {
+    ASSERT_LT(++counter, kMaxCounter) << "Timeout waiting for the user stop to end the motion.";
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  // The user stop is released, the next motion starts
+  mock_active_control = std::make_unique<MockActiveControl>();
+  auto new_motion_id = startNewMotion();
+
+  EXPECT_NE(ptp_motion_handler->getFeedback(new_motion_id).status, franka::TargetStatus::kAborted);
 }
