@@ -42,14 +42,27 @@ ActionServer::ActionServer(const rclcpp::NodeOptions& options,
       [](const auto& /*goal_handle*/) { return rclcpp_action::CancelResponse::ACCEPT; },
       [this](const auto& goal_handle) { errorRecoveryAction(goal_handle); });
 
+  // ptpMotionAction() runs until the motion ends: a cancel request has to get in beside it
+  ptp_motion_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
   ptp_motion_action_server_ = rclcpp_action::create_server<franka_msgs::action::PTPMotion>(
       this, "~/ptp_motion",
-      [](auto /*uuid*/, auto /*goal*/) { return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE; },
-      [this](const auto& /*goal_handle*/) {
-        ptp_motion_handler_.cancelMotion();
-        return rclcpp_action::CancelResponse::ACCEPT;
+      [this](auto /*uuid*/, auto /*goal*/) {
+        return ptp_motion_running_ ? rclcpp_action::GoalResponse::REJECT
+                                   : rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
-      [this](const auto& goal_handle) { ptpMotionAction(goal_handle); });
+      [](const auto& /*goal_handle*/) { return rclcpp_action::CancelResponse::ACCEPT; },
+      [this](const auto& goal_handle) {
+        // Set here and not when the goal is answered: a client that is gone by then never gets here
+        if (ptp_motion_running_.exchange(true)) {
+          auto result = std::make_shared<franka_msgs::action::PTPMotion::Result>();
+          result->target_status.status = franka_msgs::msg::TargetStatus::ABORTED;
+          result->error_message = "Another PTP motion is running";
+          goal_handle->abort(result);
+          return;
+        }
+        ptpMotionAction(goal_handle);
+      },
+      rcl_action_server_get_default_options(), ptp_motion_callback_group_);
 
   RCLCPP_INFO(get_logger(), "Action server started");
 }
@@ -71,11 +84,20 @@ auto ActionServer::errorRecoveryAction(
 auto ActionServer::ptpMotionAction(
     const std::shared_ptr<rclcpp_action::ServerGoalHandle<franka_msgs::action::PTPMotion>>&
         goal_handle) -> void {
+  // A client may send its next goal as soon as it has the result, so let that in first
+  using PTPMotion = franka_msgs::action::PTPMotion;
+  using GoalHandle = rclcpp_action::ServerGoalHandle<PTPMotion>;
+  auto end = [this, &goal_handle](void (GoalHandle::*how)(PTPMotion::Result::SharedPtr),
+                                  const PTPMotion::Result::SharedPtr& result) {
+    ptp_motion_running_ = false;
+    (goal_handle.get()->*how)(result);
+  };
+
   try {
     auto command_result =
         ptp_motion_handler_.startNewPTPMotion(robot_->getRobot(), goal_handle->get_goal());
     if (command_result.result->target_status.status == franka_msgs::msg::TargetStatus::ABORTED) {
-      goal_handle->abort(command_result.result);
+      end(&GoalHandle::abort, command_result.result);
       RCLCPP_ERROR(this->get_logger(), "Could not start new PTP motion: %s",
                    command_result.result->error_message.c_str());
       return;
@@ -84,9 +106,14 @@ auto ActionServer::ptpMotionAction(
     auto current_motion = command_result.motion_id;
 
     auto is_finished = false;
+    auto is_canceled = false;
     auto feedback_message = std::make_shared<franka_msgs::action::PTPMotion::Feedback>();
     while (!is_finished) {
       rclcpp::sleep_for(std::chrono::milliseconds(1));
+      if (goal_handle->is_canceling() && !is_canceled) {
+        is_canceled = true;
+        ptp_motion_handler_.stopMotion();
+      }
       auto feedback = ptp_motion_handler_.getFeedback(current_motion);
       switch (feedback.status) {
         case franka::TargetStatus::kAborted:
@@ -95,7 +122,7 @@ auto ActionServer::ptpMotionAction(
           command_result.result->target_status.status = franka_msgs::msg::TargetStatus::ABORTED;
           command_result.result->error_message =
               feedback.error_message.value_or("PTP motion aborted");
-          goal_handle->abort(command_result.result);
+          end(&GoalHandle::abort, command_result.result);
           return;
         case franka::TargetStatus::kIdle:
         case franka::TargetStatus::kExecuting: {
@@ -110,15 +137,23 @@ auto ActionServer::ptpMotionAction(
       }
     }
 
+    if (is_canceled) {
+      RCLCPP_INFO(this->get_logger(), "PTP motion canceled");
+      command_result.result->target_status.status = franka_msgs::msg::TargetStatus::ABORTED;
+      command_result.result->error_message = "PTP motion canceled";
+      end(&GoalHandle::canceled, command_result.result);
+      return;
+    }
+
     RCLCPP_INFO(this->get_logger(), "PTP motion completed successfully");
     command_result.result->target_status.status = franka_msgs::msg::TargetStatus::TARGET_REACHED;
-    goal_handle->succeed(command_result.result);
+    end(&GoalHandle::succeed, command_result.result);
   } catch (const franka::Exception& e) {
     RCLCPP_ERROR(this->get_logger(), "Exception during PTP motion: %s", e.what());
     auto result = std::make_shared<franka_msgs::action::PTPMotion::Result>();
     result->target_status.status = franka_msgs::msg::TargetStatus::ABORTED;
     result->error_message = e.what();
-    goal_handle->abort(result);
+    end(&GoalHandle::abort, result);
   }
 }
 

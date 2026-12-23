@@ -194,6 +194,56 @@ TEST_F(FrankaPTPMotionActionServerTests,
       "action_server/ptp_motion", rclcpp_action::ResultCode::SUCCEEDED, {}, goal);
 }
 
+TEST_F(FrankaPTPMotionActionServerTests, givenPTPMotionRunning_whenCanceled_thenMotionStops) {
+  auto goal = franka_msgs::action::PTPMotion::Goal();
+  goal.goal_joint_configuration = {0.0, -1.0, 0.0, -2.0, 0.0, 1.5, 0.5};
+  goal.maximum_joint_velocities = std::vector<double>(7, 1.0);
+  goal.goal_tolerance = 0.01;
+
+  default_robot_state.q_d = {0.1, -0.8, 0.0, -2.3, 0.0, 1.5, 0.7};
+
+  std::vector<franka::JointPositions> commands;
+  auto mock_active_control = std::make_unique<MockActiveControl>();
+  EXPECT_CALL(*mock_active_control, writeOnce(::testing::An<const franka::JointPositions&>()))
+      .WillRepeatedly(
+          [&commands](const franka::JointPositions& command) { commands.push_back(command); });
+  EXPECT_CALL(*default_mock_robot, getRobot()).WillOnce(testing::Return(default_franka_robot_mock));
+  EXPECT_CALL(*default_franka_robot_mock,
+              startAsyncJointPositionControl(::testing::_, ::testing::_))
+      .WillOnce(::testing::Return(::testing::ByMove(std::move(mock_active_control))));
+  // The robot never gets there by itself
+  EXPECT_CALL(*default_mock_robot, getCurrentState()).WillRepeatedly(::testing::Invoke([this]() {
+    return default_robot_state;
+  }));
+
+  auto node = rclcpp::Node::make_shared("test_node");
+  auto client = rclcpp_action::create_client<franka_msgs::action::PTPMotion>(
+      node, "action_server/ptp_motion");
+  ASSERT_TRUE(client->wait_for_action_server(20s));
+  auto goal_handle_future = client->async_send_goal(goal);
+  ASSERT_EQ(rclcpp::spin_until_future_complete(node, goal_handle_future, 5s),
+            rclcpp::FutureReturnCode::SUCCESS);
+  auto goal_handle = goal_handle_future.get();
+  ASSERT_TRUE(goal_handle);
+  auto result_future = client->async_get_result(goal_handle);
+  client->async_cancel_goal(goal_handle);
+
+  const bool canceled = rclcpp::spin_until_future_complete(node, result_future, 2s) ==
+                        rclcpp::FutureReturnCode::SUCCESS;
+  EXPECT_TRUE(canceled) << "The motion went on after the cancel request";
+  if (canceled) {
+    EXPECT_EQ(result_future.get().code, rclcpp_action::ResultCode::CANCELED);
+    // The robot has to stand before the motion is finished: it is told to stay where it is first
+    ASSERT_GE(commands.size(), 3U);
+    EXPECT_TRUE(commands.back().motion_finished);
+    EXPECT_EQ(commands[commands.size() - 2].q, default_robot_state.q_d);
+  } else {
+    // let the motion end, or the action server never stops
+    default_robot_state.robot_mode = franka::RobotMode::kUserStopped;
+    rclcpp::spin_until_future_complete(node, result_future, 5s);
+  }
+}
+
 TEST_F(FrankaPTPMotionActionServerTests,
        whenPTPMotionActionTriggeredWithInvalidGoal_thenAbortIsReturned) {
   EXPECT_CALL(*default_mock_robot, getRobot())
