@@ -150,6 +150,19 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
   void buildUnlistedStateInterfaces();
   hardware_interface::return_type readHoldingControlMutex();
 
+  /**
+   * @brief Work out which interface types are claimed once a mode switch is through
+   * @return std::vector<bool> The claims, in the order of command_interfaces_info_
+   * @throws std::invalid_argument if only a part of an interface type is started or stopped
+   */
+  std::vector<bool> claimsAfterSwitch(const std::vector<std::string>& start_interfaces,
+                                      const std::vector<std::string>& stop_interfaces) const;
+
+  /**
+   * @brief Start the control mode the claims ask for. The caller holds control_mutex_
+   */
+  hardware_interface::return_type startClaimedMode();
+
   // Support Franka ros2 control interface version
   const int kSupportedControlInterfaceMajor = 1;
 

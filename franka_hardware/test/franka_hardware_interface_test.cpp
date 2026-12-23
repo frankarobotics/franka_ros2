@@ -2116,6 +2116,34 @@ TEST_F(
             hardware_interface::return_type::ERROR);
 }
 
+TEST_F(FrankaHardwareInterfaceTest,
+       givenSwitchToTorqueFailed_whenSwitchingToJointPosition_thenJointPositionIsActive) {
+  auto interfaces = [this](const std::string& type) {
+    std::vector<std::string> names;
+    for (size_t i = 0; i < default_hardware_info.joints.size(); i++) {
+      names.push_back(k_robot_type + "_" + k_joint_name + std::to_string(i + 1) + "/" + type);
+    }
+    return names;
+  };
+  const auto torque = interfaces(k_effort_controller);
+  const auto position = interfaces(k_position_controller);
+  EXPECT_CALL(*default_mock_robot, initializeTorqueInterface())
+      .WillOnce(testing::Throw(franka::CommandException("user stop pressed")));
+  EXPECT_CALL(*default_mock_robot, initializeJointPositionInterface()).Times(1);
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(torque, {}),
+            hardware_interface::return_type::OK);
+  EXPECT_THROW(default_franka_hardware_interface.perform_command_mode_switch(torque, {}),
+               franka::CommandException);
+
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(position, {}),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(position, {}),
+            hardware_interface::return_type::OK);
+  EXPECT_EQ(default_franka_hardware_interface.getActiveMode(),
+            franka_hardware::ControlInterface::JointPosition);
+}
+
 int main(int argc, char** argv) {
   testing::InitGoogleTest(&argc, argv);
   rclcpp::init(0, nullptr);
