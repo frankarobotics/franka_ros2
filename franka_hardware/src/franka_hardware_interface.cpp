@@ -745,6 +745,16 @@ hardware_interface::return_type FrankaHardwareInterface::perform_command_mode_sw
   }
 
   active_mode_ = desired;
+  // joint_trajectory_controller reads the command interfaces when it starts, before the next
+  // read(), and holds what it finds there: make that where the robot is, not the last commands.
+  if (desired == ControlInterface::JointPosition) {
+    if (readHoldingControlMutex() != hardware_interface::return_type::OK) {
+      robot_->stopRobot();
+      active_mode_ = ControlInterface::None;
+      return hardware_interface::return_type::ERROR;
+    }
+    stale_after_switch_ = true;
+  }
   std::ignore = seedCommandInterfaces(true);
   return hardware_interface::return_type::OK;
 }
