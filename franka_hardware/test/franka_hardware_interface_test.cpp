@@ -492,7 +492,7 @@ TEST_F(FrankaHardwareInterfaceTest, whenWriteCalledWithInifiteCommand_expectErro
   franka::RobotState robot_state;
   robot_state.q = std::array<double, 7>{std::numeric_limits<double>::infinity()};
 
-  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillRepeatedly(testing::Return(robot_state));
   EXPECT_CALL(*default_mock_robot, writeOnce(std::vector<double>{0, 0, 0, 0, 0, 0, 0})).Times(0);
 
   std::vector<std::string> start_interface;
@@ -1619,6 +1619,79 @@ TEST_F(FrankaHardwareInterfaceTest,
   }
 }
 
+TEST_F(FrankaHardwareInterfaceTest,
+       givenSwitchToJointPosition_whenControllerStarts_thenCommandInterfacesHoldWhereTheRobotIs) {
+  franka::RobotState robot_state;
+  robot_state.q = {0.1, -0.7, 0.2, -2.3, 0.3, 1.5, 0.7};
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillRepeatedly(testing::Return(robot_state));
+
+  std::vector<std::string> start_interface;
+  for (size_t i = 0; i < default_hardware_info.joints.size(); i++) {
+    start_interface.push_back(k_robot_type + "_" + k_joint_name + std::to_string(i + 1) + "/" +
+                              k_position_controller);
+  }
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(start_interface, {}),
+            hardware_interface::return_type::OK);
+  ASSERT_EQ(default_franka_hardware_interface.perform_command_mode_switch(start_interface, {}),
+            hardware_interface::return_type::OK);
+
+  // Controllers are activated here, before the next read()
+  for (const auto& command_interface : exported_command_interfaces_) {
+    const auto found =
+        std::find(start_interface.begin(), start_interface.end(), command_interface->get_name());
+    if (found != start_interface.end()) {
+      EXPECT_DOUBLE_EQ(command_interface->get_optional().value_or(-1.0),
+                       robot_state.q.at(found - start_interface.begin()))
+          << command_interface->get_name();
+    }
+  }
+}
+
+TEST_F(FrankaHardwareInterfaceTest,
+       givenRobotStopsDuringSwitchToJointPosition_whenReadCalled_thenRobotIsNotReadAgain) {
+  // libfranka gives out the answer to an ended motion once: a second readOnce() waits forever
+  EXPECT_CALL(*default_mock_robot, readOnce())
+      .WillOnce(testing::Throw(franka::ControlException("motion aborted by reflex")));
+  EXPECT_CALL(*default_mock_robot, writeOnce(testing::_)).Times(0);
+
+  std::vector<std::string> start_interface;
+  for (size_t i = 0; i < default_hardware_info.joints.size(); i++) {
+    start_interface.push_back(k_robot_type + "_" + k_joint_name + std::to_string(i + 1) + "/" +
+                              k_position_controller);
+  }
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(start_interface, {}),
+            hardware_interface::return_type::OK);
+  EXPECT_NO_THROW(
+      default_franka_hardware_interface.perform_command_mode_switch(start_interface, {}));
+
+  const auto time = rclcpp::Time(0, 0);
+  const auto duration = rclcpp::Duration(0, 0);
+  EXPECT_EQ(default_franka_hardware_interface.read(time, duration),
+            hardware_interface::return_type::OK);
+  EXPECT_EQ(default_franka_hardware_interface.write(time, duration),
+            hardware_interface::return_type::DEACTIVATE);
+}
+
+TEST_F(FrankaHardwareInterfaceTest,
+       givenConnectionLostDuringSwitchToJointPosition_whenSwitched_thenErrorAndControlIsClosed) {
+  std::vector<std::string> start_interface;
+  for (size_t i = 0; i < default_hardware_info.joints.size(); i++) {
+    start_interface.push_back(k_robot_type + "_" + k_joint_name + std::to_string(i + 1) + "/" +
+                              k_position_controller);
+  }
+  ASSERT_EQ(default_franka_hardware_interface.prepare_command_mode_switch(start_interface, {}),
+            hardware_interface::return_type::OK);
+
+  testing::InSequence sequence;
+  EXPECT_CALL(*default_mock_robot, stopRobot());
+  EXPECT_CALL(*default_mock_robot, initializeJointPositionInterface());
+  EXPECT_CALL(*default_mock_robot, readOnce())
+      .WillOnce(testing::Throw(franka::NetworkException("connection lost")));
+  EXPECT_CALL(*default_mock_robot, stopRobot());
+  EXPECT_EQ(default_franka_hardware_interface.perform_command_mode_switch(start_interface, {}),
+            hardware_interface::return_type::ERROR);
+}
+
 TEST_P(FrankaHardwareInterfaceTest,
        givenJointCommandModeActive_whenCommandInterfacesWritten_thenWriteOnceReceivesValues) {
   const std::string command_interface_type = GetParam();
@@ -2054,7 +2127,7 @@ TEST_F(
                                                                           position_interfaces),
             hardware_interface::return_type::OK);
   EXPECT_CALL(*default_mock_robot, getModel()).WillRepeatedly(testing::Return(model_address));
-  EXPECT_CALL(*default_mock_robot, readOnce()).WillOnce(testing::Return(robot_state));
+  EXPECT_CALL(*default_mock_robot, readOnce()).WillRepeatedly(testing::Return(robot_state));
   ASSERT_EQ(default_franka_hardware_interface.read(time, duration),
             hardware_interface::return_type::OK);
 
