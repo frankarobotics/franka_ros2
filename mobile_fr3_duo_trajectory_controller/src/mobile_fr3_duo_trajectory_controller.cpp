@@ -102,7 +102,13 @@ controller_interface::return_type MobileFR3DuoTrajectoryController::update(
 
   if (current_trajectory_msg != *new_external_msg &&
       (rt_has_pending_goal_ && !active_goal) == false) {
-    sortToLocalJointOrder(*new_external_msg, params_.joints);
+    if (*new_external_msg) {
+      sortToLocalJointOrder(*new_external_msg, params_.joints);
+    } else {
+      // The goal was canceled: stop the base and hold the arms where they were last told to be
+      std::tie(q_init_left_, q_init_right_) =
+          getArmJointPositionsFromPoint(command_next_.positions);
+    }
 
     current_trajectory_->update(*new_external_msg);
   }
@@ -281,6 +287,9 @@ rclcpp_action::CancelResponse MobileFR3DuoTrajectoryController::goal_cancelled_c
     rt_has_pending_goal_ = false;
     active_goal->setCanceled(std::make_shared<FollowJTrajAction::Result>());
     rt_active_goal_.writeFromNonRT(RealtimeGoalHandlePtr());
+
+    // Without a trajectory, update() stops the base and holds the arms
+    add_new_trajectory_msg(nullptr);
   }
   RCLCPP_INFO(get_node()->get_logger(), "Accepting request to cancel goal");
 

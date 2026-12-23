@@ -14,6 +14,8 @@
 
 #include <gtest/gtest.h>
 #include <array>
+#include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +27,7 @@
 #include "mobile_fr3_duo_trajectory_controller/mapping.hpp"
 #include "mobile_fr3_duo_trajectory_controller/mobile_fr3_duo_trajectory_controller.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp_action/rclcpp_action.hpp"
 #include "ros2_control_test_assets/descriptions.hpp"
 
 class MobileFR3DuoTrajectoryControllerTest : public ::testing::Test {
@@ -344,4 +347,130 @@ TEST_F(MobileFR3DuoTrajectoryControllerTest,
     EXPECT_DOUBLE_EQ(cmd, 0.0);
   }
   controller->release_interfaces();
+}
+
+class MobileFR3DuoTrajectoryControllerCancelTest : public MobileFR3DuoTrajectoryControllerTest {
+ protected:
+  using FollowJTrajAction = control_msgs::action::FollowJointTrajectory;
+
+  void SetUp() override {
+    joints_ = {"planar_x", "planar_y", "planar_theta"};
+    for (const std::string arm : {"left", "right"}) {
+      for (int j = 1; j <= 7; ++j) {
+        joints_.push_back(arm + "_fr3v2_joint" + std::to_string(j));
+      }
+    }
+    ASSERT_EQ(
+        controller_.init(
+            "test_cancel_controller", ros2_control_test_assets::minimal_robot_urdf, 1000, "",
+            rclcpp::NodeOptions()
+                .allow_undeclared_parameters(true)
+                .automatically_declare_parameters_from_overrides(true)
+                .parameter_overrides(
+                    {{"joints", joints_},
+                     {"k_gains", std::vector<double>{24.0, 24.0, 24.0, 24.0, 10.0, 6.0, 2.0}},
+                     {"d_gains", std::vector<double>{2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 0.5}},
+                     {"robot_prefixes", std::vector<std::string>{"", "left", "right"}},
+                     {"robot_types", std::vector<std::string>{"tmrv0_2", "fr3v2", "fr3v2"}}})),
+        controller_interface::return_type::OK);
+    ASSERT_EQ(controller_.on_configure(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+
+    const std::vector<std::string> base = {"vx", "vy", "vz", "wx", "wy", "wz"};
+    command_handles_.reserve(commands_.size());
+    state_handles_.reserve(states_.size());
+    for (size_t i = 0; i < base.size(); ++i) {
+      command_handles_.emplace_back(base[i], "cartesian_velocity", &commands_[i]);
+    }
+    for (size_t i = 0; i < 14; ++i) {
+      const std::string& joint = joints_[i + 3];
+      command_handles_.emplace_back(joint, hardware_interface::HW_IF_EFFORT, &commands_[i + 6]);
+      state_handles_.emplace_back(joint, hardware_interface::HW_IF_POSITION, &states_[2 * i]);
+      state_handles_.emplace_back(joint, hardware_interface::HW_IF_VELOCITY, &states_[2 * i + 1]);
+    }
+    std::vector<hardware_interface::LoanedCommandInterface> loaned_commands;
+    std::vector<hardware_interface::LoanedStateInterface> loaned_states;
+    for (auto& handle : command_handles_) {
+      loaned_commands.emplace_back(handle);
+    }
+    for (auto& handle : state_handles_) {
+      loaned_states.emplace_back(handle);
+    }
+    controller_.assign_interfaces(std::move(loaned_commands), std::move(loaned_states));
+    ASSERT_EQ(controller_.on_activate(rclcpp_lifecycle::State()), CallbackReturn::SUCCESS);
+
+    client_node_ = std::make_shared<rclcpp::Node>("test_cancel_client");
+    client_ = rclcpp_action::create_client<FollowJTrajAction>(
+        client_node_, "test_cancel_controller/follow_joint_trajectory");
+    executor_.add_node(controller_.get_node()->get_node_base_interface());
+    executor_.add_node(client_node_);
+    ASSERT_TRUE(client_->wait_for_action_server(std::chrono::seconds(20)));
+  }
+
+  void TearDown() override { controller_.on_deactivate(rclcpp_lifecycle::State()); }
+
+  /// Drive forward at 0.5 m/s for 10 s while joint 1 of the left arm turns to 0.5 rad
+  FollowJTrajAction::Goal driveGoal() const {
+    FollowJTrajAction::Goal goal;
+    goal.trajectory.joint_names = joints_;
+    for (int second = 1; second <= 10; ++second) {
+      trajectory_msgs::msg::JointTrajectoryPoint point;
+      point.positions.assign(joints_.size(), 0.0);
+      point.velocities.assign(joints_.size(), 0.0);
+      point.positions[0] = 0.5 * second;
+      point.velocities[0] = second < 10 ? 0.5 : 0.0;
+      point.positions[3] = 0.05 * second;
+      point.velocities[3] = second < 10 ? 0.05 : 0.0;
+      point.time_from_start.sec = second;
+      goal.trajectory.points.push_back(point);
+    }
+    return goal;
+  }
+
+  void update(int milliseconds) {
+    for (int i = 0; i < milliseconds; ++i) {
+      time_ += rclcpp::Duration::from_seconds(0.001);
+      ASSERT_EQ(controller_.update(time_, rclcpp::Duration::from_seconds(0.001)),
+                controller_interface::return_type::OK);
+    }
+  }
+
+  std::vector<std::string> joints_;
+  std::array<double, 20> commands_{};  // six base velocities, then seven torques for each arm
+  std::array<double, 28> states_{};
+  std::vector<hardware_interface::CommandInterface> command_handles_;
+  std::vector<hardware_interface::StateInterface> state_handles_;
+  mobile_fr3_duo_trajectory_controller::MobileFR3DuoTrajectoryController controller_;
+  rclcpp::Node::SharedPtr client_node_;
+  rclcpp_action::Client<FollowJTrajAction>::SharedPtr client_;
+  rclcpp::executors::SingleThreadedExecutor executor_;
+  rclcpp::Time time_{1, 0};
+};
+
+TEST_F(MobileFR3DuoTrajectoryControllerCancelTest,
+       givenRobotDriving_whenGoalCanceled_thenBaseStopsAndArmsHold) {
+  constexpr auto kTimeout = std::chrono::seconds(10);
+  auto goal_future = client_->async_send_goal(driveGoal());
+  ASSERT_EQ(executor_.spin_until_future_complete(goal_future, kTimeout),
+            rclcpp::FutureReturnCode::SUCCESS);
+  auto goal_handle = goal_future.get();
+  ASSERT_TRUE(goal_handle);
+  auto result_future = client_->async_get_result(goal_handle);
+
+  update(2000);
+  EXPECT_NEAR(commands_[0], 0.5, 0.01) << "The base should drive before the cancel";
+  const double arm_torque = commands_[6];
+  EXPECT_GT(arm_torque, 0.0);
+
+  auto cancel_future = client_->async_cancel_goal(goal_handle);
+  ASSERT_EQ(executor_.spin_until_future_complete(cancel_future, kTimeout),
+            rclcpp::FutureReturnCode::SUCCESS);
+  ASSERT_EQ(executor_.spin_until_future_complete(result_future, kTimeout),
+            rclcpp::FutureReturnCode::SUCCESS);
+  EXPECT_EQ(result_future.get().code, rclcpp_action::ResultCode::CANCELED);
+
+  for (int i = 0; i < 100; ++i) {
+    update(10);
+    ASSERT_DOUBLE_EQ(commands_[0], 0.0) << "The base drives on after the cancel";
+    ASSERT_DOUBLE_EQ(commands_[6], arm_torque) << "The left arm does not hold after the cancel";
+  }
 }
